@@ -1,33 +1,34 @@
 """
-Интерактивный драйвер Buckshot Roulette (Double or Nothing) — TUI-версия.
+Interactive Buckshot Roulette (Double or Nothing) driver — TUI version.
 
-Запуск:  python3 play.py
+Run:  python3 play.py
 
-Драйвер НЕ содержит игровой логики: на твоём ходу он показывает ВСЕ легальные
-действия, отранжированные движком (1 = лучшее), с оценкой каждого. Выбор — за
-тобой: стрелки ↑/↓ + Enter, либо номер варианта + Enter. Движок лишь советует;
-если считаешь, что он ошибается — играй свой вариант, состояние обновится
-честно по твоим наблюдениям (real_shot / real_use / real_reload).
+The driver does NOT contain any game logic: on your turn it shows ALL legal
+actions, ranked by the engine (1 = best), with a score for each. The choice is
+yours — arrows Up/Down + Enter, or a number + Enter. The engine only advises;
+if you think it's wrong — play your own move, the state will still update
+honestly from your observations (real_shot / real_use / real_reload).
 
-Интерфейс: экран перерисовывается целиком, вся актуальная информация всегда
-на одном экране + лента последних событий. Подробный лог каждого действия и
-полные дампы состояния пишутся в файл buckshot_ГГГГММДД_ЧЧММСС.log.
+Interface: the screen is redrawn in full each time, all current information is
+always on one screen + a feed of recent events. A detailed log of every action
+and full state dumps are written to buckshot_YYYYMMDD_HHMMSS.log.
 
-Игра ведётся от начала до конца: игра N, раунды 1..3. Победа в 3-м раунде ->
-новая игра (предметы переносятся, движку выставляется carry). HP в начале
-раунда не спрашиваются — оба стартуют с максимума.
+The game is played start to finish: game N, rounds 1..3. Winning the 3rd round
+-> a new game (items carry over, the engine is told carry). HP at the start of
+a round is not asked — both start at max.
 
-Коды предметов (регистр не важен):
-  g лупа       c сигареты    b пиво       s пила
-  h наручники  i инвертор    a адреналин  p телефон
-  m просрочка
+Item codes (case-insensitive):
+  g magnifying glass   c cigarettes   b beer         s handsaw
+  h handcuffs          i inverter     a adrenaline    p burner phone
+  m expired medicine
 
-Быстрые ответы:
-  l / b = live / blank (боевой / холостой)     y / n = да / нет
-Ход дилера: sm (выстрелил в тебя) | ss (в себя) | u <код> (использовал предмет)
-Коррекция HP (пропустил событие): hp на ходу дилера, f в меню своего хода.
-Телефон вводится как говорит игра: `5 b` = «5-й патрон холостой» (текущий = №1).
-Пустой ввод = вариант по умолчанию (в [скобках]).
+Quick answers:
+  l / b = live / blank            y / n = yes / no
+Dealer's turn: sm (shot you) | ss (shot self) | u <code> (used an item)
+HP correction (missed an event): hp on the dealer's turn, f in your own turn menu.
+Phone input matches the game's own numbering: `5 b` = "shell #5 is blank"
+(current shell = #1).
+Empty input = the default option (in [brackets]).
 """
 from __future__ import annotations
 
@@ -43,8 +44,8 @@ from buckshot_don import (
     _hand_value, _joint_pool, _known_truth,
 )
 
-DEPTH = 18   # жирные раунды с большими руками требуют 18+; после ~14 дерево
-             # обычно исчерпывается и глубже почти ничего не стоит
+DEPTH = 18   # rounds with big hands need 18+; past ~14 the tree usually gets
+             # exhausted and going deeper is barely worth it
 ROUNDS_PER_GAME = 3
 
 CODE = {
@@ -53,18 +54,18 @@ CODE = {
     "a": Item.ADRENALINE, "p": Item.BURNER_PHONE, "m": Item.EXPIRED_MEDICINE,
 }
 NAME = {v: k for k, v in CODE.items()}
-RUS = {
-    Item.MAGNIFYING_GLASS: "лупа", Item.CIGARETTES: "сигареты", Item.BEER: "пиво",
-    Item.HANDSAW: "пила", Item.HANDCUFFS: "наручники", Item.INVERTER: "инвертор",
-    Item.ADRENALINE: "адреналин", Item.BURNER_PHONE: "телефон",
-    Item.EXPIRED_MEDICINE: "просрочка",
+ITEM_NAME = {
+    Item.MAGNIFYING_GLASS: "magnifying glass", Item.CIGARETTES: "cigarettes", Item.BEER: "beer",
+    Item.HANDSAW: "handsaw", Item.HANDCUFFS: "handcuffs", Item.INVERTER: "inverter",
+    Item.ADRENALINE: "adrenaline", Item.BURNER_PHONE: "burner phone",
+    Item.EXPIRED_MEDICINE: "expired medicine",
 }
 
 # ------------------------- ANSI -------------------------
 
 def _ansi_ok() -> bool:
     if os.name == "nt":
-        os.system("")            # включает VT-обработку в новых Windows-консолях
+        os.system("")            # enables VT processing in newer Windows consoles
     return sys.stdout.isatty()
 
 ANSI = _ansi_ok()
@@ -87,7 +88,7 @@ def clear_screen() -> None:
         print("\n" * 3)
 
 
-# ------------------------- лог -------------------------
+# ------------------------- log -------------------------
 
 class Log:
     def __init__(self) -> None:
@@ -103,8 +104,8 @@ class Log:
 
 
 def dump_state(s: GameState) -> str:
-    """Полный дамп состояния для дебага."""
-    out = [f"труба {s.live}L/{s.blank}B (total {s.total()})  turn={'PLAYER' if s.turn == PLAYER else 'DEALER'}"
+    """Full state dump for debugging."""
+    out = [f"tube {s.live}L/{s.blank}B (total {s.total()})  turn={'PLAYER' if s.turn == PLAYER else 'DEALER'}"
            f"  saw={s.saw_active} parity={s.invert_parity} actual={s.current_actual} carry={s.carry}"]
     for who, tag in ((PLAYER, "PLAYER"), (DEALER, "DEALER")):
         a = s.actors[who]
@@ -116,7 +117,7 @@ def dump_state(s: GameState) -> str:
     return "\n".join(out)
 
 
-# ------------------------- сессия -------------------------
+# ------------------------- session -------------------------
 
 @dataclass
 class Session:
@@ -124,11 +125,11 @@ class Session:
     game: int = 1
     round: int = 1
     state: GameState | None = None
-    steps: list = field(default_factory=list)   # выполненные шаги ТЕКУЩЕГО хода
-    last: str = ""                              # итог предыдущего хода (одна строка)
+    steps: list = field(default_factory=list)   # steps completed THIS turn
+    last: str = ""                              # summary of the previous turn (one line)
 
     def event(self, text: str) -> None:
-        """История игры — только в лог-файл, на экран не попадает."""
+        """Game history — logged to file only, never shown on screen."""
         self.log.write(f"EVENT: {text}")
 
     def step_done(self, text: str) -> None:
@@ -141,18 +142,18 @@ class Session:
         self.event(text)
 
 
-# ------------------------- отрисовка -------------------------
+# ------------------------- rendering -------------------------
 
 def _hp_bar(hp: int, mx: int) -> str:
     hp = max(0, hp)
     return GRN("█" * hp) + DIM("░" * max(0, mx - hp))
 
 def _intel_line(s: GameState) -> str:
-    """Что игрок достоверно знает о патронах (лупа/телефон/дедукция)."""
+    """What the player reliably knows about the shells (glass/phone/deduction)."""
     parts = []
     ec = s.effective_current(PLAYER)
     if ec is not None:
-        parts.append("текущий=" + (RED("LIVE") if ec else CYN("BLANK")))
+        parts.append("current=" + (RED("LIVE") if ec else CYN("BLANK")))
     for off in sorted(s.actors[PLAYER].phone):
         v = s.actors[PLAYER].phone[off]
         parts.append(f"#{off + 1}=" + (RED("LIVE") if v else CYN("BLANK")))
@@ -163,42 +164,42 @@ def render(sess: Session, footer: str = "", pending: str = "") -> None:
     p, d = s.actors[PLAYER], s.actors[DEALER]
     w = 62
     clear_screen()
-    title = f" BUCKSHOT ROULETTE · игра {sess.game} · раунд {sess.round}/{ROUNDS_PER_GAME} "
+    title = f" BUCKSHOT ROULETTE · game {sess.game} · round {sess.round}/{ROUNDS_PER_GAME} "
     print(BOLD("┌" + title.center(w, "─") + "┐"))
 
     pl = s.p_live(PLAYER)
-    shells = f"труба: {RED(str(s.live) + 'L')}/{CYN(str(s.blank) + 'B')} ({s.total()})"
-    print(f"  {shells}   p(боевой)={BOLD(f'{pl:.2f}')}")
+    shells = f"tube: {RED(str(s.live) + 'L')}/{CYN(str(s.blank) + 'B')} ({s.total()})"
+    print(f"  {shells}   p(live)={BOLD(f'{pl:.2f}')}")
 
     intel = _intel_line(s)
     if intel:
-        print(f"  разведка: {intel}")
+        print(f"  intel: {intel}")
 
     flags = []
     if s.saw_active:
-        flags.append(YEL("пила активна"))
+        flags.append(YEL("saw active"))
     if s.invert_parity % 2:
-        flags.append(YEL("инвертор висит на текущем"))
+        flags.append(YEL("inverter pending on current shell"))
     if d.cuffed:
-        flags.append(GRN("дилер в наручниках"))
+        flags.append(GRN("dealer is cuffed"))
     if p.cuffed:
-        flags.append(RED("ты в наручниках"))
+        flags.append(RED("you are cuffed"))
     if d.pending_phone:
-        flags.append(RED(f"дилер знает {len(d.pending_phone)} патрон(а) с телефона"))
+        flags.append(RED(f"dealer knows {len(d.pending_phone)} shell(s) from their phone"))
     if flags:
         print("  " + "  ".join(flags))
 
     pit = " ".join(NAME[i] for i in p.items) or "—"
     dit = " ".join(NAME[i] for i in d.items) or "—"
     print()
-    print(f"  ТЫ     {_hp_bar(p.hp, s.max_hp)} {p.hp}/{s.max_hp}   предметы: {BOLD(pit)}")
-    print(f"  ДИЛЕР  {_hp_bar(d.hp, s.max_hp)} {d.hp}/{s.max_hp}   предметы: {BOLD(dit)}")
+    print(f"  YOU     {_hp_bar(p.hp, s.max_hp)} {p.hp}/{s.max_hp}   items: {BOLD(pit)}")
+    print(f"  DEALER  {_hp_bar(d.hp, s.max_hp)} {d.hp}/{s.max_hp}   items: {BOLD(dit)}")
     print()
     if sess.last:
-        print(DIM(f"  прошлый ход: {sess.last}"))
+        print(DIM(f"  last turn: {sess.last}"))
 
     print(DIM("├" + "─" * w + "┤"))
-    who = GRN(BOLD("  ТВОЙ ХОД")) if s.turn == PLAYER else RED(BOLD("  ХОД ДИЛЕРА"))
+    who = GRN(BOLD("  YOUR TURN")) if s.turn == PLAYER else RED(BOLD("  DEALER'S TURN"))
     print(who)
     for i, done in enumerate(sess.steps, 1):
         print(GRN("  ✓ ") + DIM(f"{i}. ") + done)
@@ -210,7 +211,7 @@ def render(sess: Session, footer: str = "", pending: str = "") -> None:
         print(footer)
 
 
-# ------------------------- примитивы ввода -------------------------
+# ------------------------- input primitives -------------------------
 
 def ask(sess: Session, prompt: str, default: str | None = None) -> str:
     suffix = f" [{default}]" if default is not None else ""
@@ -234,42 +235,43 @@ def ask_int(sess: Session, prompt: str, default: int | None = None) -> int:
         try:
             return int(v)
         except ValueError:
-            print("  нужно число")
+            print("  need a number")
 
 def ask_bool(sess: Session, prompt: str, default: bool | None = None) -> bool:
     d = None if default is None else ("y" if default else "n")
     while True:
         v = ask(sess, prompt + " (y/n)", d).lower()
-        if v in ("y", "yes", "д", "1"):
+        if v in ("y", "yes", "1"):
             return True
-        if v in ("n", "no", "н", "0"):
+        if v in ("n", "no", "0"):
             return False
 
 def ask_live(sess: Session, prompt: str) -> bool:
     while True:
-        v = ask(sess, prompt + " (l=боевой / b=холостой)").lower()
-        if v in ("l", "live", "б"):
+        v = ask(sess, prompt + " (l=live / b=blank)").lower()
+        if v in ("l", "live"):
             return True
-        if v in ("b", "blank", "х"):
+        if v in ("b", "blank"):
             return False
 
 
 def _current_possible(s: GameState, was_live: bool) -> bool:
-    """Может ли текущий патрон оказаться was_live с точки зрения модели:
-    записанные знания (лупа/телефон/дедукция) и счётчики, с учётом parity
-    инвертора. False = либо опечатка, либо модель разошлась с реальностью."""
+    """Could the current shell turn out to be `was_live` according to the
+    model: recorded knowledge (glass/phone/deduction) and counters, accounting
+    for inverter parity. False = either a typo, or the model has diverged from
+    reality."""
     t = _known_truth(s)
     if t is not None:
         return t == was_live
     pl, pb = _joint_pool(s)
-    orig = was_live ^ (s.invert_parity % 2 == 1)     # тип ДО флипа инвертором
+    orig = was_live ^ (s.invert_parity % 2 == 1)     # type BEFORE the inverter flip
     return (pl > 0) if orig else (pb > 0)
 
 
 def _resync_current(sess: Session, s: GameState, was_live: bool) -> None:
-    """Реальность противоречит модели: чистим знания о текущем патроне
-    (какой-то прежний ввод был неверен) и, если счётчики не допускают исход,
-    правим их минимальным свопом. Мутирует s на месте."""
+    """Reality contradicts the model: clear knowledge about the current shell
+    (some previous input was wrong) and, if the counters don't allow the
+    outcome, correct them with a minimal swap. Mutates s in place."""
     s.current_actual = None
     for a in s.actors:
         a.known_current = None
@@ -289,81 +291,82 @@ def _resync_current(sess: Session, s: GameState, was_live: bool) -> None:
 
 
 def ask_live_checked(sess: Session, prompt: str, s: GameState) -> bool:
-    """ask_live + защита от рассинхрона: невозможный по модели исход не
-    принимается молча. Либо переспрашиваем (опечатка), либо осознанно
-    ресинхронизируем модель с реальностью."""
+    """ask_live + desync guard: an outcome impossible per the model is not
+    accepted silently. Either we re-ask (typo), or we consciously resync the
+    model with reality."""
     while True:
         v = ask_live(sess, prompt)
         if _current_possible(s, v):
             return v
         t = _known_truth(s)
-        know = "неизвестен" if t is None else ("боевой" if t else "холостой")
-        print(RED("  ⚠ по модели это невозможно")
-              + DIM(f"  (труба {s.live}L/{s.blank}B, текущий по модели: {know},"
+        know = "unknown" if t is None else ("live" if t else "blank")
+        print(RED("  ⚠ impossible according to the model")
+              + DIM(f"  (tube {s.live}L/{s.blank}B, current per model: {know},"
                     f" parity={s.invert_parity % 2})"))
-        if ask_bool(sess, "это реальность? (y = принять и ресинхронизировать, "
-                          "n = опечатка, переспросить)", False):
+        if ask_bool(sess, "is this what really happened? (y = accept and resync, "
+                          "n = typo, ask again)", False):
             _resync_current(sess, s, v)
             return v
 
 def ask_items(sess: Session, prompt: str) -> list[Item]:
-    v = ask(sess, prompt + " (коды через пробел, пусто = нет)", "")
+    v = ask(sess, prompt + " (codes separated by spaces, empty = none)", "")
     out: list[Item] = []
     for tok in v.split():
         tok = tok.lower()
         if tok in CODE:
             out.append(CODE[tok])
         else:
-            print(f"  игнорирую неизвестный код: {tok}")
+            print(f"  ignoring unknown code: {tok}")
     return out
 
 def ask_phone(sess: Session, s: GameState) -> tuple[int, bool]:
-    """Ввод в нумерации игры: `5 b` = «5-й патрон холостой» (текущий = №1)."""
+    """Input using the game's own numbering: `5 b` = "shell #5 is blank"
+    (current shell = #1)."""
     hi = s.total()
     while True:
-        toks = ask(sess, "телефон: номер патрона и результат (напр. '5 b')").lower().split()
+        toks = ask(sess, "phone: shell number and result (e.g. '5 b')").lower().split()
         n: int | None = None
         v: bool | None = None
         for t in toks:
             if t.isdigit():
                 n = int(t)
-            elif t in ("l", "live", "б"):
+            elif t in ("l", "live"):
                 v = True
-            elif t in ("b", "blank", "х"):
+            elif t in ("b", "blank"):
                 v = False
         if n is None:
-            print("  нужен номер патрона (текущий = №1)")
+            print("  need a shell number (current = #1)")
             continue
         if not (2 <= n <= hi):
-            print(f"  номер должен быть в диапазоне 2..{hi} (текущий = №1, его телефон не называет)")
+            print(f"  number must be in range 2..{hi} (current = #1, the phone never names it)")
             continue
         if v is None:
-            v = ask_live(sess, f"патрон #{n}")
+            v = ask_live(sess, f"shell #{n}")
         return n, v
 
 def ask_observation(sess: Session, it: Item, actor: int, s: GameState):
-    """Наблюдение для предмета `it` от актора `actor`.
-    Приватные reveal'ы дилера (лупа/телефон) не наблюдаемы -> None."""
-    who = "" if actor == PLAYER else " дилера"
+    """Observation for item `it` used by `actor`.
+    The dealer's private reveals (glass/phone) are not observable -> None."""
+    who = "" if actor == PLAYER else " dealer's"
     if it is Item.MAGNIFYING_GLASS:
-        return ask_live_checked(sess, "лупа показала", s) if actor == PLAYER else None
+        return ask_live_checked(sess, "the magnifying glass showed", s) if actor == PLAYER else None
     if it is Item.BURNER_PHONE:
         return ask_phone(sess, s) if actor == PLAYER else None
     if it is Item.BEER:
-        return ask_live_checked(sess, f"пиво{who} выбросило патрон", s)
+        return ask_live_checked(sess, f"{who} beer ejected a shell that was".strip(), s)
     if it is Item.EXPIRED_MEDICINE:
-        return ask_bool(sess, f"таблетки{who} сработали (+2 HP)? иначе -1")
+        return ask_bool(sess, f"did{who} the medicine work (+2 HP)? otherwise -1")
     return None
 
 
-# ------------------------- клавиши и меню -------------------------
+# ------------------------- keys and menus -------------------------
 
 def _read_key() -> str:
-    """Одно нажатие: 'up'/'down'/'enter'/'backspace' или сам символ."""
+    """A single keypress: 'up'/'down'/'enter'/'backspace' or the raw char."""
     if os.name == "nt":
         import msvcrt
         ch = msvcrt.getwch()
-        if ch in ("\x00", "\xe0"):                       # спец-клавиша
+        if ch in ("\x00", "\xe0"):                       # special key
             return {"H": "up", "P": "down"}.get(msvcrt.getwch(), "")
         if ch == "\x03":
             raise KeyboardInterrupt
@@ -377,12 +380,12 @@ def _read_key() -> str:
     old = termios.tcgetattr(fd)
     try:
         tty.setraw(fd)
-        # ВАЖНО: os.read, а не sys.stdin.read — иначе Python забуферит хвост
-        # escape-последовательности и select() его не увидит.
+        # IMPORTANT: os.read, not sys.stdin.read — otherwise Python buffers
+        # the tail of the escape sequence and select() won't see it.
         ch = os.read(fd, 1).decode(errors="ignore")
         if ch == "\x03":
             raise KeyboardInterrupt
-        if ch == "\x1b":                                 # возможно, стрелка
+        if ch == "\x1b":                                 # possibly an arrow key
             if select.select([fd], [], [], 0.05)[0]:
                 seq = os.read(fd, 1).decode(errors="ignore")
                 if seq == "[" and select.select([fd], [], [], 0.05)[0]:
@@ -405,28 +408,28 @@ def _menu_footer(labels: list[str], sel: int, buf: str) -> str:
             lines.append(YEL(BOLD(f"  ➤ {lab}")))
         else:
             lines.append(f"    {lab}")
-    hint = "  выбор: ↑/↓ + Enter  или  номер + Enter   (f = коррекция HP)"
+    hint = "  choose: ↑/↓ + Enter  or  number + Enter   (f = fix HP)"
     if buf:
-        hint += f"   набрано: {BOLD(buf)}"
+        hint += f"   typed: {BOLD(buf)}"
     lines.append(DIM(hint))
     return "\n".join(lines)
 
 
 def choose_ranked(sess: Session, ranked: list) -> "Action | None":
-    """Меню всех легальных ходов (1 = лучший по движку). Стрелки/номер + Enter.
-    Возвращает выбранный Action; None = запрошена коррекция HP (клавиша f)."""
+    """Menu of all legal moves (1 = best per the engine). Arrows/number + Enter.
+    Returns the chosen Action; None = HP correction requested (f key)."""
     best_v = ranked[0][1]
     labels = []
     for i, (a, v) in enumerate(ranked):
-        delta = "" if i == 0 else DIM(f"  ({v - best_v:+.1f} к лучшему)")
-        tag = GRN(" ← движок") if i == 0 else ""
-        denial = YEL(" [denial: сжечь, чтоб не украл]") if is_denial_use(sess.state, a) else ""
-        labels.append(f"{i + 1}. {_imperative(a)}{denial}   {DIM(f'оценка {v:+.1f}')}{delta}{tag}")
+        delta = "" if i == 0 else DIM(f"  ({v - best_v:+.1f} vs best)")
+        tag = GRN(" ← engine pick") if i == 0 else ""
+        denial = YEL(" [denial: burn it so they can't steal it]") if is_denial_use(sess.state, a) else ""
+        labels.append(f"{i + 1}. {_imperative(a)}{denial}   {DIM(f'score {v:+.1f}')}{delta}{tag}")
 
-    if not sys.stdin.isatty():                           # пайп/тест: только номер
+    if not sys.stdin.isatty():                           # pipe/test: number only
         render(sess, footer=_menu_footer(labels, 0, ""))
         while True:
-            v = ask(sess, f"твой ход (1..{len(ranked)}, f = коррекция HP)", "1")
+            v = ask(sess, f"your move (1..{len(ranked)}, f = fix HP)", "1")
             if v.lower() == "f":
                 return None
             try:
@@ -435,7 +438,7 @@ def choose_ranked(sess: Session, ranked: list) -> "Action | None":
                 n = 0
             if 1 <= n <= len(ranked):
                 return ranked[n - 1][0]
-            print(f"  нужен номер в диапазоне 1..{len(ranked)} или f")
+            print(f"  need a number in range 1..{len(ranked)} or f")
 
     sel, buf = 0, ""
     while True:
@@ -448,12 +451,12 @@ def choose_ranked(sess: Session, ranked: list) -> "Action | None":
         elif k == "backspace":
             buf = buf[:-1]
         elif k == "f":
-            return None                                  # сигнал: коррекция HP
+            return None                                  # signal: fix HP
         elif k and k.isdigit():
             buf += k
             if 1 <= int(buf) <= len(ranked):
                 sel = int(buf) - 1
-            elif len(buf) >= len(str(len(ranked))):      # мусор — сброс
+            elif len(buf) >= len(str(len(ranked))):      # garbage — reset
                 buf = ""
         elif k == "enter":
             if buf and 1 <= int(buf) <= len(ranked):
@@ -461,53 +464,54 @@ def choose_ranked(sess: Session, ranked: list) -> "Action | None":
             return ranked[sel][0]
 
 
-# ------------------------- ходы -------------------------
+# ------------------------- turns -------------------------
 
 def _lb(v: bool) -> str:
-    return RED("боевой") if v else CYN("холостой")
+    return RED("live") if v else CYN("blank")
 
 def someone_dead(s: GameState) -> bool:
     return s.actors[PLAYER].hp <= 0 or s.actors[DEALER].hp <= 0
 
 def fix_hp_prompt(sess: Session) -> None:
-    """Ручная коррекция HP — когда пропустил событие (таблетки дилера и т.п.)
-    и модель разошлась с реальностью. Честнее, чем фиктивный выстрел."""
+    """Manual HP correction — for when you missed an event (dealer's medicine,
+    etc.) and the model has diverged from reality. More honest than a fake
+    shot."""
     s = sess.state
-    who = ask(sess, "чей HP правим (p=твой / d=дилера, пусто = отмена)", "").lower()
-    if who not in ("p", "d", "я", "д"):
+    who = ask(sess, "whose HP to fix (p=yours / d=dealer's, empty = cancel)", "").lower()
+    if who not in ("p", "d"):
         return
-    idx = PLAYER if who in ("p", "я") else DEALER
+    idx = PLAYER if who == "p" else DEALER
     cur = s.actors[idx].hp
-    val = ask_int(sess, f"новое значение HP (сейчас {cur}, макс {s.max_hp})")
+    val = ask_int(sess, f"new HP value (currently {cur}, max {s.max_hp})")
     s.actors[idx].hp = val
-    tag = "твой" if idx == PLAYER else "дилера"
-    sess.step_done(f"коррекция: HP {tag} {cur} → {val}")
+    tag = "your" if idx == PLAYER else "dealer's"
+    sess.step_done(f"fix: {tag} HP {cur} → {val}")
     sess.log.write(f"FIX HP: {'PLAYER' if idx == PLAYER else 'DEALER'} {cur} -> {val}",
                    dump_state(s))
 
 def _imperative(a) -> str:
-    """Рекомендация как инструкция: что физически сделать в игре."""
+    """The recommendation as an instruction: what to physically do in the game."""
     if a.kind is Act.SHOOT_SELF:
-        return "ВЫСТРЕЛИ В СЕБЯ"
+        return "SHOOT YOURSELF"
     if a.kind is Act.SHOOT_OPP:
-        return "ВЫСТРЕЛИ В ДИЛЕРА"
+        return "SHOOT THE DEALER"
     if a.item is Item.ADRENALINE:
-        return f"АДРЕНАЛИН: укради «{RUS[a.steal]}» у дилера и примени"
-    return f"ИСПОЛЬЗУЙ {RUS[a.item].upper()}"
+        return f"ADRENALINE: steal \"{ITEM_NAME[a.steal]}\" from the dealer and use it"
+    return f"USE {ITEM_NAME[a.item].upper()}"
 
 def player_turn(sess: Session) -> None:
-    """Твой ход: движок ранжирует ВСЕ легальные действия (1 = лучшее), ты сам
-    выбираешь любое — стрелками или номером. Выполненные шаги хода остаются
-    на экране с ✓."""
+    """Your turn: the engine ranks ALL legal actions (1 = best), you choose
+    any of them — with arrows or a number. Completed steps of the turn stay on
+    screen marked with ✓."""
     sess.steps = []
     while True:
-        render(sess, pending=DIM(f"считаю варианты (глубина {DEPTH})…"))
+        render(sess, pending=DIM(f"computing options (depth {DEPTH})…"))
         s = sess.state
         ranked = ranked_moves(s, depth=DEPTH)
         sess.log.write("RANKED: " + " | ".join(
             f"{i + 1}. {a} ({v:+.2f})" for i, (a, v) in enumerate(ranked)))
         a = choose_ranked(sess, ranked)
-        if a is None:                                    # f: коррекция HP
+        if a is None:                                    # f: fix HP
             fix_hp_prompt(sess)
             if someone_dead(sess.state):
                 return
@@ -515,29 +519,29 @@ def player_turn(sess: Session) -> None:
         rank = next(i for i, (x, _) in enumerate(ranked) if x == a) + 1
         v = ranked[rank - 1][1]
         sess.log.write(f"CHOICE: rank {rank}/{len(ranked)} {a} (eval {v:+.2f})"
-                       + ("" if rank == 1 else "  [отклонение от рекомендации]"))
+                       + ("" if rank == 1 else "  [deviated from recommendation]"))
         render(sess, pending=f"{BOLD(YEL(_imperative(a)))}   "
-               + DIM(f"(твой выбор: №{rank} из {len(ranked)}, оценка {v:+.1f})"))
+               + DIM(f"(your choice: #{rank} of {len(ranked)}, score {v:+.1f})"))
 
         if a.kind is not Act.USE:
-            target = "СЕБЯ" if a.kind is Act.SHOOT_SELF else "ДИЛЕРА"
-            was_live = ask_live_checked(sess, f"выстрел в {target} оказался", s)
+            target = "YOURSELF" if a.kind is Act.SHOOT_SELF else "THE DEALER"
+            was_live = ask_live_checked(sess, f"the shot at {target} turned out to be", s)
             sess.state = real_shot(s, at_self=(a.kind is Act.SHOOT_SELF), was_live=was_live)
             sess.log.write("STATE after shot:", dump_state(sess.state))
             if not was_live and a.kind is Act.SHOOT_SELF:
-                # холостой в себя: ход ПРОДОЛЖАЕТСЯ — шаг остаётся в чек-листе
-                sess.step_done(f"выстрелил в себя — {_lb(was_live)} (ход остаётся)")
+                # blank into self: the turn CONTINUES — the step stays on the checklist
+                sess.step_done(f"shot yourself — {_lb(was_live)} (turn continues)")
                 if sess.state.total() == 0 or someone_dead(sess.state):
                     return
                 continue
-            sess.turn_over(f"ты выстрелил в {target.lower()} — {_lb(was_live)}")
+            sess.turn_over(f"you shot {target.lower()} — {_lb(was_live)}")
             return
 
         applied = a.steal if a.item is Item.ADRENALINE else a.item
         obs = ask_observation(sess, applied, PLAYER, s)
         sess.state = real_use(s, PLAYER, a.item, observed=obs, steal=a.steal)
-        label = f"адреналин → {RUS[a.steal]}" if a.item is Item.ADRENALINE else RUS[a.item]
-        sess.step_done(f"использовал: {label}" + _obs_suffix(applied, obs))
+        label = f"adrenaline → {ITEM_NAME[a.steal]}" if a.item is Item.ADRENALINE else ITEM_NAME[a.item]
+        sess.step_done(f"used: {label}" + _obs_suffix(applied, obs))
         sess.log.write(f"USE by PLAYER: {a} obs={obs}", dump_state(sess.state))
         if sess.state.total() == 0 or someone_dead(sess.state):
             return
@@ -548,69 +552,70 @@ def _obs_suffix(it: Item, obs) -> str:
     if it is Item.MAGNIFYING_GLASS:
         return f" — {_lb(obs)}"
     if it is Item.BEER:
-        return f" — выпал {_lb(obs)}"
+        return f" — came out {_lb(obs)}"
     if it is Item.BURNER_PHONE:
         n, v = obs
-        return f" — патрон #{n} {_lb(v)}"
+        return f" — shell #{n} {_lb(v)}"
     if it is Item.EXPIRED_MEDICINE:
-        return " — сработали (+2)" if obs else " — не сработали (−1)"
+        return " — worked (+2)" if obs else " — didn't work (−1)"
     return ""
 
 def dealer_turn(sess: Session) -> None:
-    """Ход дилера: ты вводишь его действия по одному, они копятся на экране с ✓."""
+    """Dealer's turn: you enter their actions one at a time, they accumulate
+    on screen marked with ✓."""
     sess.steps = []
-    hint = ("что сделал дилер?  " + BOLD("sm") + "=выстрелил в тебя  "
-            + BOLD("ss") + "=в себя  " + BOLD("u <код>") + "=предмет  "
-            + BOLD("hp") + "=коррекция HP")
+    hint = ("what did the dealer do?  " + BOLD("sm") + "=shot you  "
+            + BOLD("ss") + "=shot self  " + BOLD("u <code>") + "=used item  "
+            + BOLD("hp") + "=fix HP")
     while True:
         render(sess, pending=hint)
         s = sess.state
-        cmd = ask(sess, "дилер").lower().split()
+        cmd = ask(sess, "dealer").lower().split()
         if not cmd:
             continue
         head = cmd[0]
 
         if head in ("ss", "self", "shoot-self"):
-            was_live = ask_live_checked(sess, "выстрел в СЕБЯ оказался", s)
+            was_live = ask_live_checked(sess, "the shot at THEMSELVES turned out to be", s)
             sess.state = real_shot(s, at_self=True, was_live=was_live)
             sess.log.write("STATE after dealer self-shot:", dump_state(sess.state))
             if not was_live:
-                sess.step_done(f"дилер выстрелил в себя — {_lb(was_live)} (ход остаётся у него)")
+                sess.step_done(f"dealer shot themselves — {_lb(was_live)} (turn stays with them)")
                 if sess.state.total() == 0 or someone_dead(sess.state):
                     return
                 continue
-            sess.turn_over(f"дилер выстрелил в себя — {_lb(was_live)}")
+            sess.turn_over(f"dealer shot themselves — {_lb(was_live)}")
             return
 
         if head in ("sm", "so", "me", "shoot-me", "shoot-opp"):
-            was_live = ask_live_checked(sess, "выстрел В ТЕБЯ оказался", s)
+            was_live = ask_live_checked(sess, "the shot at YOU turned out to be", s)
             sess.state = real_shot(s, at_self=False, was_live=was_live)
-            sess.turn_over(f"дилер выстрелил В ТЕБЯ — {_lb(was_live)}")
+            sess.turn_over(f"dealer shot AT YOU — {_lb(was_live)}")
             sess.log.write("STATE after dealer shot at player:", dump_state(sess.state))
             return
 
         if head in ("u", "use"):
             if len(cmd) < 2 or cmd[1] not in CODE:
-                print("  укажи код предмета: u p / u s / …")
+                print("  specify an item code: u p / u s / …")
                 continue
             it = CODE[cmd[1]]
             if it not in s.actors[DEALER].items:
-                print(f"  (в модели у дилера нет «{RUS[it]}» — синхронизирую с реальностью)")
+                print(f"  (the model doesn't have \"{ITEM_NAME[it]}\" in the dealer's hand — resyncing with reality)")
                 sess.log.write(f"SYNC: dealer used {it} not present in model hand")
             steal = None
             if it is Item.ADRENALINE:
                 codes = " ".join(NAME[i] for i in s.actors[PLAYER].items) or "—"
-                print(f"  что дилер украл у тебя? доступно: {codes}")
-                tok = ask(sess, "украдено (код)").lower()
+                print(f"  what did the dealer steal from you? available: {codes}")
+                tok = ask(sess, "stolen (code)").lower()
                 if tok not in CODE:
-                    print("  неизвестный код — пропускаю")
+                    print("  unknown code — skipping")
                     continue
                 steal = CODE[tok]
             applied = steal if steal is not None else it
             obs = ask_observation(sess, applied, DEALER, s)
             sess.state = real_use(s, DEALER, it, observed=obs, steal=steal)
-            label = f"адреналин → {RUS[steal]}" if steal is not None else RUS[it]
-            sess.step_done(f"дилер использовал: {label}" + _obs_suffix(applied, obs))
+            label = f"adrenaline → {ITEM_NAME[steal]}" if steal is not None else ITEM_NAME[it]
+            sess.step_done(f"dealer used: {label}" + _obs_suffix(applied, obs))
             sess.log.write(f"USE by DEALER: {it} steal={steal} obs={obs}", dump_state(sess.state))
             if sess.state.total() == 0 or someone_dead(sess.state):
                 return
@@ -622,26 +627,26 @@ def dealer_turn(sess: Session) -> None:
                 return
             continue
 
-        print("  не понял. примеры: sm / ss / u p / hp")
+        print("  didn't understand. examples: sm / ss / u p / hp")
 
 
-# ------------------------- раунды и перезарядки -------------------------
+# ------------------------- rounds and reloads -------------------------
 
 def setup_round(sess: Session, first_ever: bool) -> None:
-    """Начало раунда: HP обоих = максимум, полный ввод трубы и предметов.
-    carry выставляется автоматически на победном (3-м) раунде игры."""
-    header = (f"\n  ── ИГРА {sess.game} · РАУНД {sess.round}/{ROUNDS_PER_GAME} · новый раунд ──\n"
-              + DIM("  HP обоих = максимум раунда, предметы перечисли все с нуля\n"))
+    """Start of a round: both HP = max, full input of the tube and items.
+    carry is set automatically on the winning (3rd) round of a game."""
+    header = (f"\n  ── GAME {sess.game} · ROUND {sess.round}/{ROUNDS_PER_GAME} · new round ──\n"
+              + DIM("  both HP = round max, list ALL items from scratch\n"))
     clear_screen()
-    print(BOLD(f"  BUCKSHOT ROULETTE · лог: {sess.log.path}"))
+    print(BOLD(f"  BUCKSHOT ROULETTE · log: {sess.log.path}"))
     print(header)
 
     default_max = sess.state.max_hp if sess.state is not None else 4
-    mx = ask_int(sess, "максимум HP в раунде", default_max)
-    live = ask_int(sess, "боевых в трубе", 2)
-    blank = ask_int(sess, "холостых", 2)
-    pit = ask_items(sess, "ВСЕ твои предметы")
-    dit = ask_items(sess, "ВСЕ предметы дилера")
+    mx = ask_int(sess, "max HP this round", default_max)
+    live = ask_int(sess, "live shells in the tube", 2)
+    blank = ask_int(sess, "blanks", 2)
+    pit = ask_items(sess, "ALL your items")
+    dit = ask_items(sess, "ALL dealer's items")
 
     carry = sess.round == ROUNDS_PER_GAME
     if first_ever:
@@ -656,57 +661,58 @@ def setup_round(sess: Session, first_ever: bool) -> None:
         sess.state = s
     sess.steps = []
     sess.last = ""
-    sess.event(f"раунд {sess.round}/{ROUNDS_PER_GAME} игры {sess.game}: "
+    sess.event(f"round {sess.round}/{ROUNDS_PER_GAME} of game {sess.game}: "
                f"{live}L/{blank}B, HP {mx}/{mx}" + ("  [carry]" if carry else ""))
     sess.log.write(f"ROUND START game={sess.game} round={sess.round} carry={carry}",
                    dump_state(sess.state))
 
-CARRY_WARN = 60.0    # |Δ| ≥ двух сильных предметов — сообщаем явно
+CARRY_WARN = 60.0    # |Δ| >= two strong items — call it out explicitly
 
 def carry_report(sess: Session, s: GameState) -> None:
-    """Что обе стороны уносят в следующую игру (по шкале _ITEM_CARRY движка).
-    Рука дилера переносится тоже и играет против тебя с первого раунда —
-    это единственная известная величина в момент решения об удвоении."""
+    """What both sides carry into the next game (per the engine's _ITEM_CARRY
+    scale). The dealer's hand carries over too and plays against you starting
+    from round 1 — it's the only known quantity at the moment you decide
+    whether to double or not."""
     p, d = s.actors[PLAYER], s.actors[DEALER]
     pv, dv = _hand_value(p.items), _hand_value(d.items)
     diff = pv - dv
     pit = " ".join(NAME[i] for i in p.items) or "—"
     dit = " ".join(NAME[i] for i in d.items) or "—"
-    print(f"\n  перенос в следующую игру:")
-    print(f"    ты     [{BOLD(pit)}]  ценность {pv:.0f}")
-    print(f"    дилер  [{BOLD(dit)}]  ценность {dv:.0f}")
+    print(f"\n  carrying into the next game:")
+    print(f"    you     [{BOLD(pit)}]  value {pv:.0f}")
+    print(f"    dealer  [{BOLD(dit)}]  value {dv:.0f}")
     print(f"    Δ = {BOLD(f'{diff:+.0f}')}")
     if diff <= -CARRY_WARN:
-        print(RED("  ⚠ дилер уносит заметно более сильную руку — удвоение рискованнее обычного"))
+        print(RED("  ⚠ the dealer is carrying a noticeably stronger hand — doubling is riskier than usual"))
     elif diff >= CARRY_WARN:
-        print(GRN("  ✔ перевес по предметам у тебя — хорошая точка для удвоения"))
+        print(GRN("  ✔ you have the item advantage — a good point to double"))
     sess.event(f"carry report: player={pv:.0f} dealer={dv:.0f} diff={diff:+.0f}")
 
 
 def mid_reload(sess: Session) -> None:
-    """Труба опустела, оба живы: HP сохраняются, труба и предметы заново."""
-    render(sess, footer="\n  ── Труба пуста. Перезарядка (HP сохраняются). ──\n")
-    live = ask_int(sess, "сколько БОЕВЫХ загрузили")
-    blank = ask_int(sess, "сколько ХОЛОСТЫХ")
-    pit = ask_items(sess, "ВСЕ твои предметы теперь")
-    dit = ask_items(sess, "ВСЕ предметы дилера теперь")
+    """The tube is empty, both alive: HP is preserved, tube and items reset."""
+    render(sess, footer="\n  ── Tube empty. Reloading (HP preserved). ──\n")
+    live = ask_int(sess, "how many LIVE shells were loaded")
+    blank = ask_int(sess, "how many BLANKS")
+    pit = ask_items(sess, "ALL your items now")
+    dit = ask_items(sess, "ALL dealer's items now")
     sess.state = real_reload(sess.state, live, blank, pit, dit, player_first=True)
     sess.steps = []
-    sess.last = f"перезарядка: {live}L/{blank}B"
-    sess.event(f"перезарядка: {live}L/{blank}B")
+    sess.last = f"reload: {live}L/{blank}B"
+    sess.event(f"reload: {live}L/{blank}B")
     sess.log.write("RELOAD", dump_state(sess.state))
 
 
-# ------------------------- главный цикл -------------------------
+# ------------------------- main loop -------------------------
 
 def main() -> None:
     log = Log()
     sess = Session(log=log)
     clear_screen()
     print(__doc__)
-    print(f"  подробный лог пишется в: {BOLD(log.path)}\n")
-    sess.game = ask_int(sess, "номер игры", 1)
-    sess.round = ask_int(sess, "номер раунда", 1)
+    print(f"  detailed log is being written to: {BOLD(log.path)}\n")
+    sess.game = ask_int(sess, "game number", 1)
+    sess.round = ask_int(sess, "round number", 1)
     log.write(f"SESSION START game={sess.game} round={sess.round}")
     setup_round(sess, first_ever=True)
 
@@ -715,28 +721,28 @@ def main() -> None:
 
         if s.actors[PLAYER].hp <= 0:
             render(sess)
-            print(RED(BOLD("\n  💀 Ты мёртв. Double or Nothing окончен — всё потеряно.")))
+            print(RED(BOLD("\n  💀 You're dead. Double or Nothing is over — everything lost.")))
             log.write("PLAYER DEAD — session over", dump_state(s))
-            if ask_bool(sess, "начать заново с игры 1", True):
+            if ask_bool(sess, "start over from game 1", True):
                 sess.game, sess.round = 1, 1
                 setup_round(sess, first_ever=False)
                 continue
-            print(f"\n  лог сохранён: {log.path}")
+            print(f"\n  log saved: {log.path}")
             return
 
         if s.actors[DEALER].hp <= 0:
             render(sess)
             if sess.round < ROUNDS_PER_GAME:
-                print(GRN(BOLD(f"\n  ✔ Дилер убит. Раунд {sess.round} за тобой.")))
+                print(GRN(BOLD(f"\n  ✔ Dealer killed. Round {sess.round} is yours.")))
                 log.write(f"ROUND {sess.round} WON", dump_state(s))
                 sess.round += 1
             else:
-                print(GRN(BOLD(f"\n  🎉 Дилер убит. ИГРА {sess.game} выиграна! "
-                               f"Предметы переносятся в игру {sess.game + 1}.")))
+                print(GRN(BOLD(f"\n  🎉 Dealer killed. GAME {sess.game} won! "
+                               f"Items carry over into game {sess.game + 1}.")))
                 log.write(f"GAME {sess.game} WON", dump_state(s))
                 carry_report(sess, s)
-                if not ask_bool(sess, "удваиваем (следующая игра)", True):
-                    print(f"\n  забрал выигрыш. лог: {log.path}")
+                if not ask_bool(sess, "double up (next game)", True):
+                    print(f"\n  cashed out. log: {log.path}")
                     return
                 sess.game += 1
                 sess.round = 1
@@ -757,4 +763,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\n  выход.")
+        print("\n  bye.")

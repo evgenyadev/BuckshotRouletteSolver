@@ -1,80 +1,89 @@
 """
-Buckshot Roulette — Double or Nothing solver (полный rewrite).
+Buckshot Roulette — Double or Nothing solver (full rewrite).
 
-Архитектура
------------
-ActorState  — абстракция участника (игрок / дилер). У КАЖДОГО своё приватное
-              знание: known_current (результат СВОЕЙ лупы) и phone (результаты
-              СВОЕГО телефона, offset -> is_live). HP, предметы, наручники.
-GameState   — общая (публичная) часть: счётчики live/blank в трубе (оба игрока
-              их видят и одинаково обновляют), parity инвертора на текущем
-              патроне, пила, чей ход.
-              current_actual — служебное поле поиска: "сэмплированная" истина
-              текущего патрона внутри ветки chance-node. Политики акторов его
-              НЕ читают (иначе утечка информации); его читает только резолвер.
+Architecture
+------------
+ActorState  — abstraction of a participant (player / dealer). EACH has their own
+              private knowledge: known_current (result of THEIR OWN magnifying
+              glass) and phone (results of THEIR OWN phone, offset -> is_live).
+              HP, items, handcuffs.
+GameState   — shared (public) part: live/blank counters in the shell tube (both
+              players see them and update them identically), inverter parity on
+              the current shell, saw, whose turn.
+              current_actual — internal search-only field: the "sampled" truth
+              of the current shell inside a chance-node branch. Actor policies
+              do NOT read it (that would leak information); only the resolver
+              reads it.
 
-Слои
-----
+Layers
+------
 1) apply_action(state, action) -> [(prob, new_state)]
-   Честный движок правил. Все случайные события (выстрел неизвестным патроном,
-   лупа, пиво, телефон, просроченные таблетки) — chance-nodes с ветвлением.
-2) dealer_policy(state) — детерминированная модель дилера DoN (приближение
-   декомпилированного AI). Читает только то, что дилер реально видит.
-3) search(state, depth) — expectimax, эксплуатирующий фиксированную политику
-   дилера (не worst-case). Транспозиционный кэш по каноническому ключу.
-4) best_move(state, depth) — публичный API: лучший СЛЕДУЮЩИЙ ход.
-   Предметы не завершают ход: применяй к реальному состоянию (real_* хелперы)
-   и вызывай снова, пока не получишь SHOOT_*.
+   The honest rules engine. All random events (shooting an unknown shell,
+   magnifying glass, beer, phone, expired medicine) are chance-nodes with
+   branching.
+2) dealer_policy(state) — deterministic model of the DoN dealer AI (an
+   approximation of the decompiled AI). Reads only what the dealer actually sees.
+3) search(state, depth) — expectimax exploiting the fixed dealer policy (not
+   worst-case). Transposition cache keyed by a canonical key.
+4) best_move(state, depth) — public API: best NEXT move.
+   Items don't end the turn: apply to the real state (real_* helpers) and call
+   again until you get a SHOOT_*.
 
-Исправленные гэпы Java-версии
------------------------------
-* Инвертор корректирует счётчики live/blank в момент флипа (раньше портил
-  posterior всей трубы после выстрела).
-* Инвертор разрешён на НЕИЗВЕСТНОМ патроне (invert_parity: p -> 1-p), при
-  выстреле декрементируется противоположный счётчик.
-* Лупа/пиво/телефон/таблетки — настоящие chance-nodes в поиске.
-* Телефон: сдвиг оффсетов после выстрела/пива, промоушен offset 1 в известный
-  текущий патрон (синергия пиво+телефон работает).
-* Наручники: анти-чейн (нельзя надеть повторно, пока оппонент не отыграл
-  полноценный ход) через just_uncuffed.
-* Адреналин: украденный предмет применяется НЕМЕДЛЕННО (составное действие),
-  цель кражи фильтруется по применимости в текущем состоянии.
-* Пиво доступно поиску как альтернатива self-shot (строго безопаснее при
-  p<0.5); пила рассматривается и на вероятном live, не только на гарантированном.
-* Знания асимметричны: дилерская лупа делает патрон известным ДИЛЕРУ, но не
-  игроку (в поиске — ветвление по belief игрока, внутри ветки дилер "знает").
+Gaps fixed vs. the Java version
+--------------------------------
+* The inverter now corrects the live/blank counters at the moment of the flip
+  (previously it corrupted the posterior of the whole tube after a shot).
+* The inverter is allowed on an UNKNOWN shell (invert_parity: p -> 1-p); on
+  firing, the opposite counter is decremented.
+* Magnifying glass/beer/phone/medicine are true chance-nodes in the search.
+* Phone: offsets shift after a shot/beer, offset 1 gets promoted to the known
+  current shell (beer+phone synergy works).
+* Handcuffs: anti-chain (can't be reapplied until the opponent has played a
+  full turn) via just_uncuffed.
+* Adrenaline: the stolen item is applied IMMEDIATELY (a composite action); the
+  steal target is filtered by usability in the current state.
+* Beer is available to the search as an alternative to a self-shot (strictly
+  safer when p<0.5); the saw is considered even on a probable live, not only a
+  guaranteed one.
+* Knowledge is asymmetric: the dealer's magnifying glass makes the shell known
+  to the DEALER, but not to the player (in the search — branching by the
+  player's belief, inside the branch the dealer "knows").
 
-Телефон дилера (моделируется)
------------------------------
-* В ПОИСКЕ: dealer_policy использует телефон; reveal — chance-node по
-  объединённому пулу (см. ниже), знание кладётся в dealer.phone и дальше
-  эксплуатируется политикой через effective_current/p_live(DEALER).
-* В РЕАЛЬНОЙ ИГРЕ: игрок не видит, что показал дилерский телефон. real_use
-  фиксирует ФАКТ знания как pending_phone = (возможные оффсеты, протухшие
-  слоты). Оффсеты сдвигаются вместе с трубой (_advance_chamber); слот,
-  доехавший до текущего патрона (0) и ушедший из трубы, протухает. Разрешение —
-  ленивым chance-узлом в search() на первом же узле решения дилера.
-* Согласованность вероятностей: как только в ветке появляется приватная
-  правда дилера о будущих патронах, взвешивать текущий патрон по belief
-  ИГРОКА нельзя (возникнут противоречивые ветки). sample_current и reveal'ы
-  взвешиваются по ОБЪЕДИНЁННОМУ пулу (_joint_pool): счётчики минус все
-  зафиксированные знания обеих сторон. Пока у дилера нет приватных знаний,
-  объединённый пул тождественен пулу игрока — прежнее поведение сохранено.
+Dealer's phone (modeled)
+-------------------------
+* IN THE SEARCH: dealer_policy uses the phone; the reveal is a chance-node
+  over the joint pool (see below), the knowledge is stored in dealer.phone and
+  then exploited by the policy via effective_current/p_live(DEALER).
+* IN THE REAL GAME: the player doesn't see what the dealer's phone showed.
+  real_use records the FACT of the knowledge as pending_phone = (possible
+  offsets, expired slots). Offsets shift together with the tube
+  (_advance_chamber); a slot that reaches the current shell (0) and leaves the
+  tube expires. Resolution happens via a lazy chance-node in search() at the
+  first dealer decision node.
+* Probability consistency: once a branch contains the dealer's private truth
+  about future shells, weighting the current shell by the PLAYER's belief is
+  no longer valid (it would create contradictory branches). sample_current and
+  reveals are weighted by the JOINT POOL (_joint_pool): counters minus all
+  knowledge recorded by both sides. As long as the dealer has no private
+  knowledge, the joint pool is identical to the player's pool — previous
+  behavior is preserved.
 
-Ограничения (осознанные)
-------------------------
-* Перезарядка раунда (shells==0) не разворачивается — лист с eval по HP.
-* dealer_policy — приближение; DoN-дилер местами тоньше.
-* Поведение реального дилера не используется для байесовского вывода о его
-  знаниях (напр., уверенный self-shot не повышает веру, что он знал blank).
-* Утечка приватных знаний дилера в узлы решения игрока закрыта «слепым
-  argmax»: при наличии у дилера конкретных приватных знаний ход игрока
-  выбирается по затёртому состоянию (знания -> pending, т.е. матожидание по
-  информационному множеству), а оценивается по истинной ветке. Ветки одного
-  информационного множества затираются в одно состояние и шарят селекционный
-  подпоиск через TT. Остаточные приближения: веса pending не обновляются по
-  поведению дилера; редкий угол parity+материализация после чужой лупы
-  затирается грубо (актуал сбрасывается без восстановления parity).
+Known limitations (deliberate)
+-------------------------------
+* Round reload (shells==0) is not expanded further — it's a leaf evaluated by HP.
+* dealer_policy is an approximation; the real DoN dealer is subtler in places.
+* The real dealer's behavior is not used for Bayesian inference about their
+  knowledge (e.g., a confident self-shot doesn't raise the belief that they
+  knew it was a blank).
+* Leakage of the dealer's private knowledge into the player's decision nodes is
+  closed via a "blind argmax": when the dealer has concrete private knowledge,
+  the player's move is CHOSEN using the scrubbed state (knowledge -> pending,
+  i.e. expectation over the information set), but EVALUATED on the true
+  branch. Branches within one information set are scrubbed into a single
+  state and share the selection sub-search via the TT. Remaining
+  approximations: pending weights aren't updated based on dealer behavior; the
+  rare corner of parity + materialization after the opponent's magnifying
+  glass is scrubbed crudely (the actual is reset without restoring parity).
 """
 from __future__ import annotations
 
@@ -82,17 +91,17 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Dict, List, Optional, Tuple
 
-# ============================ Базовые типы ============================
+# ============================ Base types ============================
 
 class Item(Enum):
-    MAGNIFYING_GLASS = auto()   # раскрыть текущий патрон (приватно)
-    CIGARETTES = auto()         # +1 HP (кап maxHp)
-    BEER = auto()               # выбросить текущий патрон (публично видно какой), ход не кончается
-    HANDSAW = auto()            # следующий выстрел = 2 урона
-    HANDCUFFS = auto()          # оппонент пропускает ход (анти-чейн)
-    INVERTER = auto()           # флип текущего патрона live<->blank
-    ADRENALINE = auto()         # украсть предмет оппонента и применить НЕМЕДЛЕННО
-    BURNER_PHONE = auto()       # раскрыть случайный НЕ-текущий патрон (приватно)
+    MAGNIFYING_GLASS = auto()   # reveal the current shell (private)
+    CIGARETTES = auto()         # +1 HP (capped at maxHp)
+    BEER = auto()               # eject the current shell (publicly visible which), turn doesn't end
+    HANDSAW = auto()            # next shot = 2 damage
+    HANDCUFFS = auto()          # opponent skips a turn (anti-chain)
+    INVERTER = auto()           # flip the current shell live<->blank
+    ADRENALINE = auto()         # steal an opponent's item and apply it IMMEDIATELY
+    BURNER_PHONE = auto()       # reveal a random NON-current shell (private)
     EXPIRED_MEDICINE = auto()   # 50%: +2 HP, 50%: -1 HP
 
 
@@ -106,7 +115,7 @@ class Act(Enum):
 class Action:
     kind: Act
     item: Optional[Item] = None
-    steal: Optional[Item] = None   # для ADRENALINE: что красть (и сразу применить)
+    steal: Optional[Item] = None   # for ADRENALINE: what to steal (and apply immediately)
 
     def __str__(self) -> str:
         if self.kind is Act.USE:
@@ -122,19 +131,19 @@ SHOOT_OPP = Action(Act.SHOOT_OPP)
 
 PLAYER, DEALER = 0, 1
 
-# ============================ Состояние ============================
+# ============================ State ============================
 
 @dataclass
 class ActorState:
     hp: int
     items: List[Item] = field(default_factory=list)
-    cuffed: bool = False           # пропустит свой следующий ход
-    just_uncuffed: bool = False    # только что отсидел наручники -> нельзя надеть снова
-    known_current: Optional[bool] = None          # приватное знание текущего патрона
-    phone: Dict[int, bool] = field(default_factory=dict)  # offset>=1 -> is_live (приватно)
-    # Неразрешённые reveal'ы СВОЕГО телефона, не наблюдаемые оппонентом
-    # (реальный дилер): список (возможные оффсеты, число протухших слотов).
-    # Оффсет 0 = "reveal мог быть про текущий патрон" (слот доехал до дула).
+    cuffed: bool = False           # will skip their next turn
+    just_uncuffed: bool = False    # just served handcuffs -> can't be cuffed again immediately
+    known_current: Optional[bool] = None          # private knowledge of the current shell
+    phone: Dict[int, bool] = field(default_factory=dict)  # offset>=1 -> is_live (private)
+    # Unresolved reveals of OWN phone, not observable by the opponent
+    # (real dealer): list of (possible offsets, number of expired slots).
+    # Offset 0 = "the reveal could have been about the current shell" (slot reached the muzzle).
     pending_phone: List[Tuple[Tuple[int, ...], int]] = field(default_factory=list)
 
     def clone(self) -> "ActorState":
@@ -145,18 +154,18 @@ class ActorState:
 
 @dataclass
 class GameState:
-    live: int                      # публичный счётчик боевых в трубе (включая текущий)
-    blank: int                     # публичный счётчик холостых
+    live: int                      # public counter of live shells in the tube (incl. current)
+    blank: int                     # public counter of blanks
     max_hp: int
     actors: List[ActorState]
     turn: int = PLAYER
     saw_active: bool = False
-    invert_parity: int = 0         # число неразрешённых флипов текущего НЕИЗВЕСТНОГО патрона (mod 2)
-    current_actual: Optional[bool] = None  # служебное поле поиска (истина внутри ветки)
-    carry: bool = False            # предметы переносятся в следующую игру при победе
-                                   # (граница ИГР: победный 3-й раунд; внутри игры — False)
+    invert_parity: int = 0         # number of unresolved flips of the current UNKNOWN shell (mod 2)
+    current_actual: Optional[bool] = None  # search-internal field (truth inside the branch)
+    carry: bool = False            # items carry over to the next game on a win
+                                   # (GAME boundary: winning 3rd round; within a game — False)
 
-    # -------- утилиты --------
+    # -------- utilities --------
     def clone(self) -> "GameState":
         return GameState(self.live, self.blank, self.max_hp,
                          [a.clone() for a in self.actors],
@@ -172,20 +181,21 @@ class GameState:
     def opp(self, who: int) -> int:
         return 1 - who
 
-    # -------- belief / знания --------
+    # -------- belief / knowledge --------
     def pool(self, who: int) -> Tuple[int, int]:
-        """(live, blank) среди патронов, неизвестных актору who ИНДИВИДУАЛЬНО
-        (текущий патрон тянется из этого пула)."""
+        """(live, blank) among shells unknown to actor `who` INDIVIDUALLY
+        (the current shell is drawn from this pool)."""
         fl = sum(1 for v in self.actors[who].phone.values() if v)
         fb = sum(1 for v in self.actors[who].phone.values() if not v)
         return max(0, self.live - fl), max(0, self.blank - fb)
 
     def effective_current(self, who: int) -> Optional[bool]:
-        """Что актор who знает о текущем патроне: прямое знание или дедукция
-        из своего пула. Учитывает parity инвертора (инвертор публичен)."""
+        """What actor `who` knows about the current shell: direct knowledge or
+        deduction from their own pool. Accounts for inverter parity (the
+        inverter is public)."""
         k = self.actors[who].known_current
         if k is not None:
-            return k  # знание хранится уже ПОСЛЕ применённых флипов
+            return k  # knowledge is stored AFTER flips already applied
         pl, pb = self.pool(who)
         base: Optional[bool] = None
         if pl > 0 and pb == 0:
@@ -197,7 +207,7 @@ class GameState:
         return base ^ (self.invert_parity % 2 == 1)
 
     def p_live(self, who: int) -> float:
-        """Субъективная вероятность 'текущий патрон боевой' для актора who."""
+        """Subjective probability that 'the current shell is live' for actor who."""
         ec = self.effective_current(who)
         if ec is not None:
             return 1.0 if ec else 0.0
@@ -209,16 +219,16 @@ class GameState:
         return 1.0 - p if self.invert_parity % 2 == 1 else p
 
 
-# ============================ Резолвер правил ============================
-# Все функции получают состояние, которое можно мутировать (клонируй снаружи),
-# и возвращают список (prob, state) — chance-ветвление.
+# ============================ Rules resolver ============================
+# All functions receive a state that can be mutated (clone it outside), and
+# return a list of (prob, state) — chance-branching.
 
 Branches = List[Tuple[float, GameState]]
 
 
 def _known_truth(s: GameState) -> Optional[bool]:
-    """Истина текущего патрона, если она уже зафиксирована чем-либо:
-    сэмплом поиска или чьим-то достоверным знанием/дедукцией."""
+    """The truth of the current shell, if already fixed by anything: a search
+    sample or someone's reliable knowledge/deduction."""
     if s.current_actual is not None:
         return s.current_actual
     for who in (PLAYER, DEALER):
@@ -229,10 +239,11 @@ def _known_truth(s: GameState) -> Optional[bool]:
 
 
 def _joint_pool(s: GameState) -> Tuple[int, int]:
-    """(live, blank) среди патронов, не зафиксированных НИЧЬИМ знанием:
-    счётчики минус объединение телефонов обеих сторон минус известный текущий.
-    Это объективное распределение внутри ветки поиска, где все записанные
-    знания — правда. Без приватных знаний дилера совпадает с пулом игрока."""
+    """(live, blank) among shells not fixed by ANYONE's knowledge: counters
+    minus the union of both sides' phones minus the known current shell. This
+    is the objective distribution inside a search branch where all recorded
+    knowledge is true. Without the dealer's private knowledge this matches the
+    player's pool."""
     fl = fb = 0
     seen = set()
     for a in s.actors:
@@ -247,7 +258,7 @@ def _joint_pool(s: GameState) -> Tuple[int, int]:
     pl, pb = max(0, s.live - fl), max(0, s.blank - fb)
     t = _known_truth(s)
     if t is not None:
-        # счётчики физические: вычитаем ОРИГИНАЛЬНЫЙ тип текущего (до флипов)
+        # counters are physical: subtract the ORIGINAL type of the current shell (pre-flip)
         orig = t ^ (s.invert_parity % 2 == 1)
         if orig:
             pl = max(0, pl - 1)
@@ -257,9 +268,9 @@ def _joint_pool(s: GameState) -> Tuple[int, int]:
 
 
 def _offset_value_dist(s: GameState, actor: int, off: int) -> Tuple[Tuple[float, bool], ...]:
-    """Распределение значения патрона на оффсете off, неизвестного актору.
-    Если оппонент его знает (в ветке это правда) — значение фиксировано,
-    иначе — маргинал объединённого пула."""
+    """Distribution of the shell value at offset `off`, unknown to `actor`.
+    If the opponent knows it (true within this branch) — the value is fixed,
+    otherwise — the marginal of the joint pool."""
     other = s.actors[s.opp(actor)]
     if off in other.phone:
         return ((1.0, other.phone[off]),)
@@ -277,14 +288,15 @@ def _offset_value_dist(s: GameState, actor: int, off: int) -> Tuple[Tuple[float,
 
 
 def _materialize(s: GameState, original_is_live: bool) -> None:
-    """Зафиксировать истину текущего патрона. original — тип ДО флипов parity.
-    Если parity нечётный, патрон физически конвертирован: правим счётчики."""
+    """Fix the truth of the current shell. `original` is the type BEFORE
+    parity flips. If parity is odd, the shell was physically converted: fix
+    the counters."""
     actual = original_is_live ^ (s.invert_parity % 2 == 1)
     if s.invert_parity % 2 == 1:
-        if actual:      # был blank, стал live
+        if actual:      # was blank, became live
             s.blank -= 1
             s.live += 1
-        else:           # был live, стал blank
+        else:           # was live, became blank
             s.live -= 1
             s.blank += 1
     s.invert_parity = 0
@@ -292,28 +304,29 @@ def _materialize(s: GameState, original_is_live: bool) -> None:
 
 
 def sample_current(s: GameState) -> Branches:
-    """Ветвление по истине текущего патрона. Веса — по объединённому пулу:
-    внутри ветки все записанные знания (включая приватные дилерские) — правда,
-    и истина текущего должна быть с ними согласована. Пока приватных знаний
-    дилера нет, это тождественно belief'у игрока (прежнее поведение).
-    Возвращает состояния с current_actual != None."""
+    """Branch on the truth of the current shell. Weights — by the joint pool:
+    inside a branch all recorded knowledge (including the dealer's private
+    knowledge) is true, and the truth of the current shell must be consistent
+    with it. As long as the dealer has no private knowledge, this is identical
+    to the player's belief (previous behavior).
+    Returns states with current_actual != None."""
     t = _known_truth(s)
     if t is not None:
         if s.current_actual is None:
-            # знание есть, но актуал не зафиксирован; parity мог означать
-            # физическую конверсию — материализуем корректно (правит счётчики)
+            # knowledge exists but actual isn't fixed yet; parity may have
+            # meant a physical conversion — materialize correctly (fixes counters)
             _materialize(s, original_is_live=(t ^ (s.invert_parity % 2 == 1)))
         return [(1.0, s)]
     pl, pb = _joint_pool(s)
     tot = pl + pb
     p = (pl / tot) if tot else 0.0
     if s.invert_parity % 2 == 1:
-        p = 1.0 - p                           # parity: флип belief текущего
+        p = 1.0 - p                           # parity: flip the belief of the current shell
     out: Branches = []
     par_odd = s.invert_parity % 2 == 1
     if p > 0.0:
         b = s.clone()
-        _materialize(b, original_is_live=(True ^ par_odd))   # original таков, что actual=live
+        _materialize(b, original_is_live=(True ^ par_odd))   # original such that actual=live
         out.append((p, b))
     if p < 1.0:
         b = s.clone()
@@ -323,8 +336,8 @@ def sample_current(s: GameState) -> Branches:
 
 
 def _advance_chamber(s: GameState) -> None:
-    """Текущий патрон покинул трубу (выстрел/пиво): сдвиг телефонных оффсетов,
-    промоушен offset 1 в known_current, сброс parity/actual."""
+    """The current shell has left the tube (shot/beer): shift phone offsets,
+    promote offset 1 to known_current, reset parity/actual."""
     s.current_actual = None
     s.invert_parity = 0
     promoted_truth: Optional[bool] = None
@@ -339,7 +352,7 @@ def _advance_chamber(s: GameState) -> None:
         a.phone = new_phone
         a.known_current = promo
         if promo is not None:
-            promoted_truth = promo          # телефон говорит правду
+            promoted_truth = promo          # the phone tells the truth
         if a.pending_phone:
             new_pend: List[Tuple[Tuple[int, ...], int]] = []
             for offs, dead in a.pending_phone:
@@ -347,28 +360,28 @@ def _advance_chamber(s: GameState) -> None:
                 d = dead
                 for off in offs:
                     if off == 0:
-                        d += 1              # reveal был про ушедший патрон — протух
+                        d += 1              # the reveal was about the shell that left — expired
                     else:
-                        shifted.append(off - 1)   # 1 -> 0: мог быть про НОВЫЙ текущий
+                        shifted.append(off - 1)   # 1 -> 0: could be about the NEW current shell
                 if shifted:
                     new_pend.append((tuple(shifted), d))
-                # слотов не осталось -> знание полностью протухло, домен выбрасываем
+                # no slots left -> knowledge fully expired, drop the domain
             a.pending_phone = new_pend
     if promoted_truth is not None:
         s.current_actual = promoted_truth
 
 
 def _end_shot_turn(s: GameState, actor: int, blank_into_self: bool) -> None:
-    """Передача хода после выстрела (единственное, что завершает ход)."""
+    """Pass the turn after a shot (the only thing that ends a turn)."""
     if blank_into_self:
-        s.turn = actor                       # холостой в себя -> ход остаётся
+        s.turn = actor                       # blank into self -> turn stays
         return
-    s.actors[actor].just_uncuffed = False    # актор отыграл полноценный ход
+    s.actors[actor].just_uncuffed = False    # the actor has played a full turn
     o = s.opp(actor)
     if s.actors[o].cuffed:
         s.actors[o].cuffed = False
         s.actors[o].just_uncuffed = True
-        s.turn = actor                       # оппонент пропускает
+        s.turn = actor                       # opponent is skipped
     else:
         s.turn = o
 
@@ -393,8 +406,9 @@ def resolve_shot(s: GameState, at_self: bool) -> Branches:
 
 
 def resolve_item(s: GameState, item: Item, actor: int) -> Branches:
-    """Применить предмет (ход НЕ завершается). Предмет должен быть уже изъят
-    из руки вызывающим кодом (для адреналина — из руки оппонента)."""
+    """Apply an item (turn does NOT end). The item must already have been
+    removed from the hand by the caller (for adrenaline — from the opponent's
+    hand)."""
     me = s.actors[actor]
 
     if item is Item.CIGARETTES:
@@ -420,13 +434,13 @@ def resolve_item(s: GameState, item: Item, actor: int) -> Branches:
     if item is Item.INVERTER:
         t = _known_truth(s)
         if t is None:
-            s.invert_parity ^= 1             # флип belief: p -> 1-p
+            s.invert_parity ^= 1             # flip the belief: p -> 1-p
             return [(1.0, s)]
-        # кто знал патрон ДО флипа (прямо или дедукцией) — знает и после:
+        # whoever knew the shell BEFORE the flip (directly or by deduction) knows it after too:
         pre_eff = [s.effective_current(PLAYER), s.effective_current(DEALER)]
-        if s.current_actual is None:         # фиксируем истину (правит счётчики при parity)
+        if s.current_actual is None:         # fix the truth (fixes counters under parity)
             _materialize(s, original_is_live=(t ^ (s.invert_parity % 2 == 1)))
-        # физический флип: счётчики + актуал + знания
+        # physical flip: counters + actual + knowledge
         if s.current_actual:
             s.live -= 1
             s.blank += 1
@@ -436,7 +450,7 @@ def resolve_item(s: GameState, item: Item, actor: int) -> Branches:
         s.current_actual = not s.current_actual
         for who in (PLAYER, DEALER):
             if pre_eff[who] is not None:
-                s.actors[who].known_current = not pre_eff[who]   # флип публичен
+                s.actors[who].known_current = not pre_eff[who]   # the flip is public
         return [(1.0, s)]
 
     if item is Item.MAGNIFYING_GLASS:
@@ -453,7 +467,7 @@ def resolve_item(s: GameState, item: Item, actor: int) -> Branches:
                 b.live -= 1
             else:
                 b.blank -= 1
-            _advance_chamber(b)              # ход остаётся у актора
+            _advance_chamber(b)              # turn stays with the actor
             out.append((prob, b))
         return out
 
@@ -462,8 +476,8 @@ def resolve_item(s: GameState, item: Item, actor: int) -> Branches:
         unknown_offsets = [off for off in range(1, n) if off not in s.actors[actor].phone]
         if not unknown_offsets:
             return [(1.0, s)]                # "how unfortunate"
-        # значение каждого оффсета: если оппонент его знает (в ветке — правда),
-        # оно фиксировано; иначе маргинал объединённого пула
+        # value of each offset: if the opponent knows it (true within this
+        # branch), it's fixed; otherwise — the marginal of the joint pool
         out = []
         w = 1.0 / len(unknown_offsets)
         for off in unknown_offsets:
@@ -477,7 +491,7 @@ def resolve_item(s: GameState, item: Item, actor: int) -> Branches:
 
 
 def apply_action(s0: GameState, action: Action) -> Branches:
-    """Главная точка входа движка правил. Не мутирует s0."""
+    """Main entry point of the rules engine. Does not mutate s0."""
     s = s0.clone()
     actor = s.turn
     if action.kind is Act.SHOOT_OPP:
@@ -489,16 +503,16 @@ def apply_action(s0: GameState, action: Action) -> Branches:
     if action.item is Item.ADRENALINE:
         s.actors[actor].items.remove(Item.ADRENALINE)
         s.actors[s.opp(actor)].items.remove(action.steal)
-        return resolve_item(s, action.steal, actor)   # применяется немедленно
+        return resolve_item(s, action.steal, actor)   # applied immediately
     s.actors[actor].items.remove(action.item)
     return resolve_item(s, action.item, actor)
 
 
-# ============================ Легальные ходы ============================
+# ============================ Legal moves ============================
 
 def _item_usable(s: GameState, actor: int, item: Item) -> bool:
-    """Можно ли ОСМЫСЛЕННО применить предмет прямо сейчас (фильтр и для
-    собственной руки, и для цели адреналина)."""
+    """Can the item be MEANINGFULLY applied right now (filter for both the
+    actor's own hand and the adrenaline steal target)."""
     me, opp = s.actors[actor], s.actors[s.opp(actor)]
     ec = s.effective_current(actor)
     if item is Item.CIGARETTES:
@@ -510,7 +524,7 @@ def _item_usable(s: GameState, actor: int, item: Item) -> bool:
     if item is Item.HANDCUFFS:
         return (not opp.cuffed) and (not opp.just_uncuffed) and s.total() >= 2
     if item is Item.INVERTER:
-        return True                       # теперь легален и на неизвестном
+        return True                       # now legal on an unknown shell too
     if item is Item.MAGNIFYING_GLASS:
         return ec is None
     if item is Item.BEER:
@@ -518,14 +532,14 @@ def _item_usable(s: GameState, actor: int, item: Item) -> bool:
     if item is Item.BURNER_PHONE:
         return s.total() >= 2 and any(off not in me.phone for off in range(1, s.total()))
     if item is Item.ADRENALINE:
-        return False                      # обрабатывается отдельно
+        return False                      # handled separately
     return False
 
 
 def player_actions(s: GameState) -> List[Action]:
     acts: List[Action] = [SHOOT_OPP]
     me = s.actors[PLAYER]
-    if s.effective_current(PLAYER) is not True:      # в известный live себе — бессмысленно
+    if s.effective_current(PLAYER) is not True:      # shooting yourself on a known live is pointless
         acts.append(SHOOT_SELF)
     seen = set()
     for it in me.items:
@@ -538,8 +552,9 @@ def player_actions(s: GameState) -> List[Action]:
                 if tgt is Item.ADRENALINE or tgt in steal_seen:
                     continue
                 steal_seen.add(tgt)
-                # красть можно и «бесполезное» — чтобы сжечь и не оставить
-                # дилеру (зеркальный denial); стоит ли — взвешивает поиск
+                # stealing "useless" items is also allowed — to burn them and
+                # deny the dealer (mirror denial); whether it's worth it is
+                # weighed by the search
                 if _item_usable(s, PLAYER, tgt) or tgt in _DENIAL_ITEMS:
                     acts.append(Action(Act.USE, Item.ADRENALINE, tgt))
         elif _item_usable(s, PLAYER, it) or _denial_usable(s, it):
@@ -547,28 +562,29 @@ def player_actions(s: GameState) -> List[Action]:
     return acts
 
 
-# «Пустое» применение ради denial: сжечь предмет, чтобы дилер не украл его
-# адреналином. Только предметы, чей холостой расход легален в игре и корректно
-# обрабатывается resolve_item (сигареты капятся, телефон без неизвестных — no-op,
-# лупа на известном детерминирована). Пила/наручники не входят: их повторное
-# применение игра блокирует.
+# "Empty" use for denial's sake: burn an item so the dealer can't steal it via
+# adrenaline. Only items whose no-op use is legal in the game and handled
+# correctly by resolve_item (cigarettes cap out, phone with no unknowns is a
+# no-op, magnifying glass on a known shell is deterministic). Saw/handcuffs
+# aren't included: the game blocks reapplying them.
 _DENIAL_ITEMS = (Item.CIGARETTES, Item.EXPIRED_MEDICINE,
                  Item.MAGNIFYING_GLASS, Item.BURNER_PHONE)
 
 
 def _denial_usable(s: GameState, item: Item) -> bool:
-    """Стоит ли рассматривать пустое применение предмета игроком. Единственный
-    гейт — адреналин в руке дилера. НЕ проверяем полезность предмета дилеру по
-    текущему состоянию: она может возникнуть внутри горизонта (пример: дилер
-    фул хп сейчас, но твой же выстрел этим ходом его ранит — и сигареты станут
-    целью кражи). Оценку «стоит ли жечь» отдаём поиску."""
+    """Is it worth considering an empty use of the item by the player? The
+    only gate is adrenaline in the dealer's hand. We do NOT check the item's
+    usefulness to the dealer in the current state: it may arise within the
+    horizon (e.g., the dealer is at full HP right now, but this very shot of
+    ours may wound them this turn — and cigarettes would become a steal
+    target). Whether it's "worth burning" is left to the search."""
     return item in _DENIAL_ITEMS and Item.ADRENALINE in s.actors[DEALER].items
 
 
 def is_denial_use(s: GameState, a: Action) -> bool:
-    """Является ли ход игрока denial-применением (для UI/логов): предмет
-    (свой или украденный адреналином) применяется вхолостую, единственная
-    ценность — увести его от оппонента."""
+    """Is the player's move a denial use (for UI/logs): an item (own or stolen
+    via adrenaline) is applied with no real effect, the only value being to
+    take it away from the opponent."""
     if a.kind is not Act.USE:
         return False
     if a.item is Item.ADRENALINE:
@@ -576,7 +592,7 @@ def is_denial_use(s: GameState, a: Action) -> bool:
     return not _item_usable(s, PLAYER, a.item)
 
 
-# ============================ Модель дилера (DoN) ============================
+# ============================ Dealer model (DoN) ============================
 
 _DEALER_STEAL_PRIORITY = (Item.HANDCUFFS, Item.HANDSAW, Item.MAGNIFYING_GLASS,
                           Item.INVERTER, Item.CIGARETTES, Item.EXPIRED_MEDICINE,
@@ -584,8 +600,9 @@ _DEALER_STEAL_PRIORITY = (Item.HANDCUFFS, Item.HANDSAW, Item.MAGNIFYING_GLASS,
 
 
 def dealer_policy(s: GameState) -> Action:
-    """Приближение фиксированного AI дилера DoN. Читает ТОЛЬКО видимое дилеру:
-    публичные счётчики/parity, свои знания, обе руки (предметы публичны), HP."""
+    """Approximation of the fixed DoN dealer AI. Reads ONLY what the dealer
+    actually sees: public counters/parity, their own knowledge, both hands
+    (items are public), HP."""
     d = s.actors[DEALER]
     ec = s.effective_current(DEALER)
 
@@ -602,19 +619,19 @@ def dealer_policy(s: GameState) -> Action:
         for tgt in _DEALER_STEAL_PRIORITY:
             if tgt in s.actors[PLAYER].items and _item_usable(s, DEALER, tgt):
                 return Action(Act.USE, Item.ADRENALINE, tgt)
-    # наручники — при любой возможности, пока есть боевые (наблюдаемое
-    # поведение DoN: cuff перед известным live для чейна ход-в-ход)
+    # handcuffs — whenever possible, as long as there are live shells (observed
+    # DoN behavior: cuff before a known live to chain turn after turn)
     if has(Item.HANDCUFFS) and _item_usable(s, DEALER, Item.HANDCUFFS) and s.live > 0:
         return Action(Act.USE, Item.HANDCUFFS)
     if ec is True:
         if not s.saw_active and has(Item.HANDSAW):
             return Action(Act.USE, Item.HANDSAW)
-        return SHOOT_OPP                                   # в игрока
+        return SHOOT_OPP                                   # at the player
     if ec is False:
         if has(Item.INVERTER):
-            return Action(Act.USE, Item.INVERTER)          # blank -> live, затем в игрока
+            return Action(Act.USE, Item.INVERTER)          # blank -> live, then at the player
         return SHOOT_SELF
-    # неизвестно
+    # unknown
     p = s.p_live(DEALER)
     if p > 0.5:
         return SHOOT_OPP
@@ -622,7 +639,7 @@ def dealer_policy(s: GameState) -> Action:
         if has(Item.BEER):
             return Action(Act.USE, Item.BEER)
         return SHOOT_SELF
-    return SHOOT_OPP                                       # 50/50 -> агрессивно
+    return SHOOT_OPP                                       # 50/50 -> aggressive
 
 
 # ============================ Expectimax ============================
@@ -637,16 +654,16 @@ def _leaf_eval(s: GameState) -> float:
         return LOSS
     v = (s.actors[PLAYER].hp - s.actors[DEALER].hp) * 10.0
     v += 1.0 if s.turn == PLAYER else -1.0
-    # предметы на листе перезарядки: в раунде ими ещё играть + возможный
-    # перенос; качественная оценка вместо плоского счёта
+    # items at a reload leaf: they'll still be played this round + possible
+    # carry-over; a qualitative estimate instead of a flat count
     v += 0.12 * (_hand_value(s.actors[PLAYER].items) - _hand_value(s.actors[DEALER].items))
     return v
 
 
-# Ценность предмета для ПЕРЕНОСА в следующую игру (масштаб: пункты той же
-# шкалы ±1000; заведомо меньше цены самой победы, сопоставимо с depth-бонусом,
-# чтобы работать разменом «чуть медленнее/рискованнее победить, но сохранить
-# пилу» только когда риск действительно мал).
+# Item value for CARRY-OVER into the next game (scale: points on the same
+# ±1000 scale; deliberately smaller than the value of winning itself,
+# comparable to the depth bonus, so it trades off "win slightly slower/riskier
+# but keep the saw" only when the risk is genuinely small).
 _ITEM_CARRY = {
     Item.HANDSAW: 35.0, Item.HANDCUFFS: 35.0, Item.ADRENALINE: 30.0,
     Item.MAGNIFYING_GLASS: 25.0, Item.INVERTER: 25.0, Item.BURNER_PHONE: 20.0,
@@ -659,9 +676,9 @@ def _hand_value(items: List[Item]) -> float:
 
 
 def _carry_score(s: GameState) -> float:
-    """Бонус к победному терминалу: что мы уносим в следующую игру МИНУС что
-    уносит дилер (его рука тоже переносится и играет против нас). Активен
-    только если этот раунд — граница игр (carry=True)."""
+    """Bonus added to the winning terminal: what we carry into the next game
+    MINUS what the dealer carries (their hand also carries over and plays
+    against us). Active only if this round is a game boundary (carry=True)."""
     if not s.carry:
         return 0.0
     return _hand_value(s.actors[PLAYER].items) - _hand_value(s.actors[DEALER].items)
@@ -677,10 +694,11 @@ def _key(s: GameState) -> tuple:
 
 
 def _dealer_private_visible(s: GameState) -> bool:
-    """Есть ли в состоянии КОНКРЕТНЫЕ приватные знания дилера (значения его
-    телефона, приватно известный ему текущий патрон). На узлах решения игрока
-    такие ветки различимы, и голый argmax позволил бы поисковому «игроку»
-    подглядывать. pending-домены не в счёт: они значение не раскрывают."""
+    """Is there any CONCRETE private dealer knowledge in the state (values of
+    their phone, a privately known current shell)? At the player's decision
+    nodes such branches are distinguishable, and a bare argmax would let the
+    searching "player" peek. pending-domains don't count: they don't reveal a
+    value."""
     d = s.actors[DEALER]
     if d.phone:
         return True
@@ -688,37 +706,38 @@ def _dealer_private_visible(s: GameState) -> bool:
 
 
 def _scrub_dealer_private(s: GameState) -> GameState:
-    """«Взгляд игрока» на состояние: конкретные приватные знания дилера
-    конвертируются обратно в pending-домены — факт знания сохранён (модель
-    дилера остаётся информированной в ожидании), значение скрыто. Все ветки
-    одного информационного множества затираются в одно состояние, поэтому
-    селекционный подпоиск считается один раз и шарится через TT."""
+    """The "player's view" of the state: concrete private dealer knowledge is
+    converted back into pending-domains — the fact of knowing is preserved
+    (the dealer model stays informed in expectation), the value is hidden. All
+    branches of one information set are scrubbed into a single state, so the
+    selection sub-search is computed once and shared via the TT."""
     b = s.clone()
     d = b.actors[DEALER]
     if d.known_current is not None and b.effective_current(PLAYER) is None:
-        d.pending_phone.append(((0,), 0))    # «знает текущий, значение скрыто»
+        d.pending_phone.append(((0,), 0))    # "knows the current shell, value hidden"
         d.known_current = None
     for off in sorted(d.phone):
-        d.pending_phone.append(((off,), 0))  # «знает этот оффсет, значение скрыто»
+        d.pending_phone.append(((off,), 0))  # "knows this offset, value hidden"
     d.phone = {}
     if b.current_actual is not None and b.effective_current(PLAYER) is None:
-        b.current_actual = None              # актуал мог опираться на приватное
+        b.current_actual = None              # the actual may have relied on private info
     return b
 
 
 def _resolve_pending_phone(s: GameState) -> Branches:
-    """Ленивое chance-разрешение реального дилерского reveal'a, не увиденного
-    игроком. Оффсет равновероятен по ИСХОДНОМУ домену (протухшие слоты дают
-    ветку «знания нет»); значение — по _offset_value_dist. Оффсет 0 = «reveal
-    был про текущий патрон»: истина ветвится через sample_current (учитывает
-    parity и правит счётчики), дилер получает known_current."""
+    """Lazy chance-resolution of a real dealer reveal not seen by the player.
+    The offset is equiprobable over the ORIGINAL domain (expired slots produce
+    a "no knowledge" branch); the value comes from _offset_value_dist. Offset 0
+    = "the reveal was about the current shell": the truth branches via
+    sample_current (accounts for parity and fixes counters), the dealer gets
+    known_current."""
     offs, dead = s.actors[DEALER].pending_phone[0]
     orig = len(offs) + dead
     base = s.clone()
     base.actors[DEALER].pending_phone = base.actors[DEALER].pending_phone[1:]
     out: Branches = []
     if dead:
-        out.append((dead / orig, base.clone()))     # знание протухло
+        out.append((dead / orig, base.clone()))     # knowledge expired
     w = 1.0 / orig
     for off in offs:
         if off == 0:
@@ -735,7 +754,7 @@ def _resolve_pending_phone(s: GameState) -> Branches:
 
 def search(s: GameState, depth: int, _tt: dict) -> float:
     if s.actors[DEALER].hp <= 0:
-        return WIN + depth + _carry_score(s)   # быстрые победы лучше; carry: что уносим
+        return WIN + depth + _carry_score(s)   # faster wins are better; carry: what we take with us
     if s.actors[PLAYER].hp <= 0:
         return LOSS - depth
     if depth <= 0 or s.total() == 0:
@@ -744,15 +763,16 @@ def search(s: GameState, depth: int, _tt: dict) -> float:
     if k in _tt:
         return _tt[k]
     if s.turn == DEALER and s.actors[DEALER].pending_phone:
-        # разрешаем неувиденный reveal до узла решения дилера (не стоит ply)
+        # resolve an unseen reveal before the dealer's decision node (doesn't cost a ply)
         v = sum(prob * search(b, depth, _tt) for prob, b in _resolve_pending_phone(s))
         _tt[k] = v
         return v
     if s.turn == PLAYER:
         if _dealer_private_visible(s):
-            # слепой argmax: ход ВЫБИРАЕТСЯ по взгляду игрока (приватные знания
-            # дилера затёрты в pending — матожидание по информационному
-            # множеству), а ОЦЕНИВАЕТСЯ выбранный ход по истинной ветке
+            # blind argmax: the move is CHOSEN from the player's view (the
+            # dealer's private knowledge is scrubbed into pending — an
+            # expectation over the information set), but the chosen move is
+            # EVALUATED on the true branch
             blind = _scrub_dealer_private(s)
             a_sel, v_sel = None, float("-inf")
             for a in player_actions(blind):
@@ -776,9 +796,9 @@ def _action_value(s: GameState, a: Action, depth: int, _tt: dict) -> float:
 
 
 def best_move(s: GameState, depth: int = 12) -> Tuple[Action, float]:
-    """Лучший следующий ход игрока + его оценка. Предмет не завершает ход:
-    применяй и вызывай снова, пока не получишь SHOOT_*."""
-    assert s.turn == PLAYER, "не ход игрока"
+    """Best next player move + its evaluation. An item doesn't end the turn:
+    apply it and call again until you get a SHOOT_*."""
+    assert s.turn == PLAYER, "not the player's turn"
     tt: dict = {}
     best, best_v = None, float("-inf")
     for a in player_actions(s):
@@ -789,10 +809,10 @@ def best_move(s: GameState, depth: int = 12) -> Tuple[Action, float]:
 
 
 def ranked_moves(s: GameState, depth: int = 12) -> List[Tuple[Action, float]]:
-    """Все легальные ходы игрока с оценками, отсортированные по убыванию
-    (первый — лучший). Оценки считаются в общем transposition table, так что
-    стоимость почти как у best_move."""
-    assert s.turn == PLAYER, "не ход игрока"
+    """All legal player moves with evaluations, sorted descending (first =
+    best). Evaluations are computed in a shared transposition table, so the
+    cost is close to that of best_move."""
+    assert s.turn == PLAYER, "not the player's turn"
     tt: dict = {}
     scored = [(a, _action_value(s, a, depth, tt)) for a in player_actions(s)]
     scored.sort(key=lambda av: av[1], reverse=True)
@@ -800,8 +820,8 @@ def ranked_moves(s: GameState, depth: int = 12) -> List[Tuple[Action, float]]:
 
 
 def plan_turn(s: GameState, depth: int = 12, guard: int = 16) -> List[Action]:
-    """Детерминированный план хода для известных/детерминированных действий.
-    Останавливается на первом chance-действии или выстреле."""
+    """Deterministic turn plan for known/deterministic actions. Stops at the
+    first chance-action or shot."""
     s = s.clone()
     out: List[Action] = []
     for _ in range(guard):
@@ -811,38 +831,40 @@ def plan_turn(s: GameState, depth: int = 12, guard: int = 16) -> List[Action]:
             break
         branches = apply_action(s, a)
         if len(branches) != 1:
-            break                       # дальше исход зависит от случайности
+            break                       # from here the outcome depends on chance
         s = branches[0][1]
     return out
 
 
-# ============================ real_* хелперы ============================
-# Для драйвинга РЕАЛЬНОЙ партии: ты наблюдаешь исходы и обновляешь состояние.
+# ============================ real_* helpers ============================
+# For driving a REAL game: you observe outcomes and update the state.
 
 def real_use(s: GameState, actor: int, item: Item,
              observed=None, steal: Optional[Item] = None) -> GameState:
-    """Наблюдаемое использование предмета актором `actor`. Ход НЕ завершается.
-    Рука корректируется здесь же; для ADRENALINE передай steal — снимется
-    adr у actor и steal у оппонента, затем украденное применится немедленно.
+    """Observed use of an item by actor `actor`. The turn does NOT end. The
+    hand is adjusted right here; for ADRENALINE pass `steal` — adrenaline is
+    removed from actor's hand and `steal` from the opponent's, then the stolen
+    item is applied immediately.
 
-    Если предмета в модели не оказалось (рассинхрон), он молча считается
-    бывшим в руке: наблюдение реальности важнее модели.
+    If the item wasn't found in the model (desync), it's silently assumed to
+    have been in the hand: observed reality takes priority over the model.
 
-    observed по типу применяемого предмета:
-      MAGNIFYING_GLASS  bool | None      что показала лупа; None = приватный
-                                         reveal оппонента, belief не трогаем
-      BEER              bool             выброшенный патрон был live?
+    `observed`, depending on the item applied:
+      MAGNIFYING_GLASS  bool | None      what the glass showed; None = a
+                                         private reveal by the opponent, belief
+                                         is left untouched
+      BEER              bool             was the ejected shell live?
       BURNER_PHONE      (shell_no, bool) | None
-                                         номер патрона В НУМЕРАЦИИ ИГРЫ
-                                         (текущий = №1, телефон называет 2..N)
-                                         и live?; None = чужой телефон
-      EXPIRED_MEDICINE  bool             сработали (+2)? иначе -1
-      остальные         None             детерминированный публичный эффект
+                                         shell number IN GAME NUMBERING
+                                         (current = #1, phone calls out 2..N)
+                                         and live?; None = opponent's phone
+      EXPIRED_MEDICINE  bool             did it work (+2)? otherwise -1
+      others            None             deterministic public effect
     """
     s = s.clone()
     if item is Item.ADRENALINE:
         if steal is None:
-            raise ValueError("для ADRENALINE укажи steal")
+            raise ValueError("for ADRENALINE, provide steal")
         _remove_from_hand(s, actor, Item.ADRENALINE)
         _remove_from_hand(s, s.opp(actor), steal)
         item = steal
@@ -858,40 +880,41 @@ def real_use(s: GameState, actor: int, item: Item,
 
     if item is Item.BEER:
         if observed is None:
-            raise ValueError("пиво публично: нужен выброшенный патрон (live/blank)")
+            raise ValueError("beer is public: need the ejected shell (live/blank)")
         if s.current_actual is None:
             _materialize(s, original_is_live=(observed ^ (s.invert_parity % 2 == 1)))
         if observed:
             s.live -= 1
         else:
             s.blank -= 1
-        _advance_chamber(s)                  # ход остаётся у актора
+        _advance_chamber(s)                  # turn stays with the actor
         return s
 
     if item is Item.BURNER_PHONE:
         if observed is None:
-            # чужой (дилерский) телефон: reveal приватен. Фиксируем ФАКТ знания:
-            # один из оффсетов 1..n-1 теперь известен актору. Разрешится
-            # ленивым chance-узлом в поиске (_resolve_pending_phone).
+            # someone else's (dealer's) phone: the reveal is private. Record
+            # the FACT of the knowledge: one of the offsets 1..n-1 is now
+            # known to the actor. Resolved lazily by a chance-node in the
+            # search (_resolve_pending_phone).
             if s.total() >= 2:
                 s.actors[actor].pending_phone.append(
                     (tuple(range(1, s.total())), 0))
             return s
         shell_no, is_live = observed
         if not (2 <= shell_no <= s.total()):
-            raise ValueError(f"номер патрона: 2..{s.total()} (текущий = №1)")
-        s.actors[actor].phone[shell_no - 1] = is_live   # нумерация игры -> оффсет
+            raise ValueError(f"shell number: 2..{s.total()} (current = #1)")
+        s.actors[actor].phone[shell_no - 1] = is_live   # game numbering -> offset
         return s
 
     if item is Item.EXPIRED_MEDICINE:
         if observed is None:
-            raise ValueError("таблетки публичны: нужен исход (сработали или нет)")
+            raise ValueError("medicine is public: need the outcome (worked or not)")
         a = s.actors[actor]
         a.hp = min(s.max_hp, a.hp + 2) if observed else a.hp - 1
         return s
 
-    # cig / saw / cuff / inv — детерминированный публичный эффект;
-    # resolve_item руку не трогает (уже снята выше)
+    # cig / saw / cuff / inv — deterministic public effect;
+    # resolve_item doesn't touch the hand (already removed above)
     return resolve_item(s, item, actor)[0][1]
 
 
@@ -905,8 +928,8 @@ def real_reload(s: GameState, live: int, blank: int,
                 new_player_items: List[Item] = (),
                 new_dealer_items: List[Item] = (),
                 player_first: bool = True) -> GameState:
-    """Новый раунд: перезаряженная труба, сброс эффектов стола (пила, parity,
-    наручники, приватные знания), раздача новых предметов, чей ход."""
+    """New round: reloaded tube, reset table effects (saw, parity, handcuffs,
+    private knowledge), deal new items, whose turn."""
     s = s.clone()
     s.live, s.blank = live, blank
     s.saw_active = False
@@ -916,8 +939,8 @@ def real_reload(s: GameState, live: int, blank: int,
         a.known_current = None
         a.phone.clear()
         a.pending_phone = []
-        a.cuffed = False          # наручники снимаются при перезарядке
-        a.just_uncuffed = False   # анти-чейн не переносится через раунд
+        a.cuffed = False          # handcuffs are removed on reload
+        a.just_uncuffed = False   # anti-chain doesn't carry across rounds
     s.actors[PLAYER].items = list(new_player_items)
     s.actors[DEALER].items = list(new_dealer_items)
     s.turn = PLAYER if player_first else DEALER
@@ -925,14 +948,14 @@ def real_reload(s: GameState, live: int, blank: int,
 
 
 def real_use_deterministic(s: GameState, action: Action) -> GameState:
-    """Legacy-обёртка: детерминированный предмет от лица s.turn."""
+    """Legacy wrapper: deterministic item used on behalf of s.turn."""
     return real_use(s, s.turn, action.item, steal=action.steal)
 
 
 def real_shot(s: GameState, at_self: bool, was_live: bool) -> GameState:
     s = s.clone()
     actor = s.turn
-    # фиксируем наблюдённую истину
+    # fix the observed truth
     par_odd = s.invert_parity % 2 == 1
     if s.current_actual is None:
         _materialize(s, original_is_live=(was_live ^ par_odd))
@@ -949,7 +972,7 @@ def real_shot(s: GameState, at_self: bool, was_live: bool) -> GameState:
     return s
 
 
-# ============================ Демо / регрессия ============================
+# ============================ Demo / regression ============================
 
 def st(live: int, blank: int, php: int, dhp: int, max_hp: int,
        pitems: List[Item] = (), ditems: List[Item] = (),
@@ -969,15 +992,15 @@ def _demo() -> None:
         print(f"{name:<52} -> {str(a):<38} (eval {v:+.1f}, p_live={g.p_live(PLAYER):.2f})")
         return a
 
-    print("=== Регрессия бага инвертора (счётчики) ===")
+    print("=== Inverter counter-bug regression ===")
     g = st(1, 3, 3, 3, 4, pitems=[Item.INVERTER], player_knows=False)
     g2 = real_use_deterministic(g, Action(Act.USE, Item.INVERTER))
     assert (g2.live, g2.blank) == (2, 2), (g2.live, g2.blank)
     g3 = real_shot(g2, at_self=False, was_live=True)
-    assert (g3.live, g3.blank) == (1, 2), (g3.live, g3.blank)   # раньше было бы 0/3
-    print(f"1L/3B, known blank -> invert -> fire live: остаток {g3.live}L/{g3.blank}B  OK\n")
+    assert (g3.live, g3.blank) == (1, 2), (g3.live, g3.blank)   # used to be 0/3
+    print(f"1L/3B, known blank -> invert -> fire live: remaining {g3.live}L/{g3.blank}B  OK\n")
 
-    print("=== Ключевые сценарии ===")
+    print("=== Key scenarios ===")
     a = show("sure live, dealer 1 HP", st(2, 2, 3, 1, 4, player_knows=True))
     assert a == SHOOT_OPP
 
@@ -985,31 +1008,31 @@ def _demo() -> None:
              st(1, 3, 3, 2, 4, pitems=[Item.INVERTER, Item.HANDSAW], player_knows=False))
     assert a.item is Item.INVERTER or a.item is Item.HANDSAW
 
-    a = show("НОВОЕ: unknown p=0.25, есть инвертор",
+    a = show("NEW: unknown p=0.25, has inverter",
              st(1, 3, 4, 3, 4, pitems=[Item.INVERTER]))
-    a = show("НОВОЕ: unknown p=0.25 @1HP, есть пиво (vs self-shot)",
+    a = show("NEW: unknown p=0.25 @1HP, has beer (vs self-shot)",
              st(1, 3, 1, 3, 4, pitems=[Item.BEER]))
-    a = show("НОВОЕ: p=0.75, dealer 2 HP, пила на вероятном live",
+    a = show("NEW: p=0.75, dealer 2 HP, saw on a probable live",
              st(3, 1, 4, 2, 4, pitems=[Item.HANDSAW]))
-    show("p=0.25, без предметов", st(1, 3, 4, 3, 4))
-    show("p=0.75, без предметов", st(3, 1, 4, 3, 4))
-    show("50/50, оба 2/2 HP, у ДИЛЕРА пила", st(1, 1, 2, 2, 2, ditems=[Item.HANDSAW]))
+    show("p=0.25, no items", st(1, 3, 4, 3, 4))
+    show("p=0.75, no items", st(3, 1, 4, 3, 4))
+    show("50/50, both 2/2 HP, DEALER has saw", st(1, 1, 2, 2, 2, ditems=[Item.HANDSAW]))
     show("50/50 @1HP", st(1, 1, 1, 3, 4))
-    a = show("телефон: 3 патрона, offset1 известен live, есть пиво",
+    a = show("phone: 3 shells, offset1 known live, has beer",
              _phone_demo_state())
-    show("адреналин: у дилера inverter+saw, шара 50/50",
+    show("adrenaline: dealer has inverter+saw, 50/50 shells",
          st(2, 2, 4, 3, 4, pitems=[Item.ADRENALINE], ditems=[Item.INVERTER, Item.HANDSAW]))
 
-    print("\n=== Анти-чейн наручников ===")
+    print("\n=== Handcuffs anti-chain ===")
     g = st(2, 2, 4, 4, 4, pitems=[Item.HANDCUFFS, Item.HANDCUFFS])
     g = real_use_deterministic(g, Action(Act.USE, Item.HANDCUFFS))
-    g = real_shot(g, at_self=False, was_live=True)     # дилер скипает, ход снова наш
+    g = real_shot(g, at_self=False, was_live=True)     # dealer skips, our turn again
     assert g.turn == PLAYER and g.actors[DEALER].just_uncuffed
     acts = player_actions(g)
-    assert not any(x.item is Item.HANDCUFFS for x in acts), "чейн наручников должен быть запрещён"
-    print("cuff -> shot -> skip: повторный cuff недоступен  OK")
+    assert not any(x.item is Item.HANDCUFFS for x in acts), "handcuffs chain should be forbidden"
+    print("cuff -> shot -> skip: re-cuffing unavailable  OK")
 
-    print("\n=== План хода (детерминированная часть) ===")
+    print("\n=== Turn plan (deterministic part) ===")
     g = st(1, 3, 3, 2, 4, pitems=[Item.INVERTER, Item.HANDSAW], player_knows=False)
     for i, a in enumerate(plan_turn(g), 1):
         print(f"   {i}. {a}")
@@ -1017,7 +1040,7 @@ def _demo() -> None:
 
 def _phone_demo_state() -> GameState:
     g = st(2, 1, 3, 3, 4, pitems=[Item.BEER])
-    g.actors[PLAYER].phone[1] = True     # следующий после текущего — live
+    g.actors[PLAYER].phone[1] = True     # the shell right after the current one is live
     return g
 
 
