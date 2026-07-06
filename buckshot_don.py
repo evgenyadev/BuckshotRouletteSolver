@@ -524,7 +524,7 @@ def _item_usable(s: GameState, actor: int, item: Item) -> bool:
     if item is Item.HANDCUFFS:
         return (not opp.cuffed) and (not opp.just_uncuffed) and s.total() >= 2
     if item is Item.INVERTER:
-        return True                       # now legal on an unknown shell too
+        return True
     if item is Item.MAGNIFYING_GLASS:
         return ec is None
     if item is Item.BEER:
@@ -594,56 +594,100 @@ def is_denial_use(s: GameState, a: Action) -> bool:
 
 # ============================ Dealer model (DoN) ============================
 
-_DEALER_STEAL_PRIORITY = (Item.HANDCUFFS, Item.HANDSAW, Item.MAGNIFYING_GLASS,
-                          Item.INVERTER, Item.CIGARETTES, Item.EXPIRED_MEDICINE,
-                          Item.BURNER_PHONE, Item.BEER)
+def dealer_policy_dist(s: GameState) -> List[Tuple[float, Action]]:
+    """Approximation of the fixed DoN dealer AI as a DISTRIBUTION over actions.
+    Reads ONLY what the dealer actually sees: public counters/parity, their own
+    knowledge, both hands (items are public), HP.
 
+    Adrenaline model: the dealer plays its OWN items first and
+    steals only what its current line still wants, never greedily
 
-def dealer_policy(s: GameState) -> Action:
-    """Approximation of the fixed DoN dealer AI. Reads ONLY what the dealer
-    actually sees: public counters/parity, their own knowledge, both hands
-    (items are public), HP."""
+    Known model noise (deliberately not fixed): the mutual order of
+    glass/cigarettes/phone/handcuffs varies between observations
+    (g→c→p vs p→g, h→g vs g→h). These
+    items don't interact, so any fixed order is outcome-equivalent; we keep
+    the canonical one below."""
     d = s.actors[DEALER]
     ec = s.effective_current(DEALER)
 
     def has(i: Item) -> bool:
         return i in d.items
 
+    def steal(i: Item) -> Optional[Action]:
+        """Steal+use `i` if the dealer holds adrenaline, the player holds `i`,
+        and the dealer doesn't have its own copy (own items are always
+        preferred and were checked earlier)."""
+        if has(Item.ADRENALINE) and i in s.actors[PLAYER].items and not has(i):
+            return Action(Act.USE, Item.ADRENALINE, i)
+        return None
+
+    def one(a: Action) -> List[Tuple[float, Action]]:
+        return [(1.0, a)]
+
+    phone_usable = has(Item.BURNER_PHONE) and _item_usable(s, DEALER, Item.BURNER_PHONE)
+    beer_wanted = ec is None and not phone_usable
+
+    # ---- heal (own cigarettes first; medicine only when -1 can't kill) ----
     if d.hp < s.max_hp and has(Item.CIGARETTES):
-        return Action(Act.USE, Item.CIGARETTES)
+        return one(Action(Act.USE, Item.CIGARETTES))
     if s.max_hp > d.hp >= 2 and has(Item.EXPIRED_MEDICINE):
-        return Action(Act.USE, Item.EXPIRED_MEDICINE)
-    if has(Item.BURNER_PHONE) and _item_usable(s, DEALER, Item.BURNER_PHONE):
-        return Action(Act.USE, Item.BURNER_PHONE)
+        return one(Action(Act.USE, Item.EXPIRED_MEDICINE))
+    # ---- own info / control items ----
+    if phone_usable:
+        return one(Action(Act.USE, Item.BURNER_PHONE))
     if has(Item.HANDCUFFS) and _item_usable(s, DEALER, Item.HANDCUFFS) and s.live > 0:
-        return Action(Act.USE, Item.HANDCUFFS)
-    if ec is None and has(Item.BEER) and s.p_live(DEALER) <= 0.5 and s.total() >= 1:
-        return Action(Act.USE, Item.BEER)
+        return one(Action(Act.USE, Item.HANDCUFFS))
+    if beer_wanted and has(Item.BEER):
+        return one(Action(Act.USE, Item.BEER))
     if ec is None and has(Item.MAGNIFYING_GLASS) and s.total() > 1:
-        return Action(Act.USE, Item.MAGNIFYING_GLASS)
-    if has(Item.ADRENALINE):
-        for tgt in _DEALER_STEAL_PRIORITY:
-            if tgt is Item.EXPIRED_MEDICINE and d.hp < 2:
-                continue        # same medicine gate for the stolen copy
-            if tgt in s.actors[PLAYER].items and _item_usable(s, DEALER, tgt):
-                return Action(Act.USE, Item.ADRENALINE, tgt)
+        return one(Action(Act.USE, Item.MAGNIFYING_GLASS))
+    # ---- adrenaline: steal what the line wants, in the line's own order ----
+    if d.hp < s.max_hp and (a := steal(Item.CIGARETTES)):
+        return one(a)
+    if s.max_hp > d.hp >= 2 and (a := steal(Item.EXPIRED_MEDICINE)):
+        return one(a)
+    if s.total() >= 2 and (a := steal(Item.BURNER_PHONE)):
+        return one(a)
+    if _item_usable(s, DEALER, Item.HANDCUFFS) and s.live > 0 and (a := steal(Item.HANDCUFFS)):
+        return one(a)
+    if ec is None and s.total() > 1 and (a := steal(Item.MAGNIFYING_GLASS)):
+        return one(a)
+    if beer_wanted and (a := steal(Item.BEER)):
+        return one(a)
+    # ---- resolution ----
     if ec is True:
-        if not s.saw_active and has(Item.HANDSAW):
-            return Action(Act.USE, Item.HANDSAW)
-        return SHOOT_OPP                                   # at the player
+        if not s.saw_active:
+            if has(Item.HANDSAW):
+                return one(Action(Act.USE, Item.HANDSAW))
+            if (a := steal(Item.HANDSAW)):
+                return one(a)
+        return one(SHOOT_OPP)                              # at the player
     if ec is False:
         if has(Item.INVERTER):
-            return Action(Act.USE, Item.INVERTER)          # blank -> live, then at the player
-        return SHOOT_SELF
+            return one(Action(Act.USE, Item.INVERTER))     # blank -> live, then at the player
+        if (a := steal(Item.INVERTER)):
+            return one(a)
+        return one(SHOOT_SELF)
     # unknown
     p = s.p_live(DEALER)
     if p > 0.5:
-        return SHOOT_OPP
+        if p >= 0.7 and not s.saw_active:
+            if has(Item.HANDSAW):
+                return one(Action(Act.USE, Item.HANDSAW))
+            if (a := steal(Item.HANDSAW)):
+                return one(a)
+        return one(SHOOT_OPP)
     if p < 0.5:
-        if has(Item.BEER):
-            return Action(Act.USE, Item.BEER)
-        return SHOOT_SELF
-    return SHOOT_OPP                                       # 50/50 -> aggressive
+        return one(SHOOT_SELF)
+    # exactly 50/50 -> coin flip (see docstring)
+    return [(0.5, SHOOT_OPP), (0.5, SHOOT_SELF)]
+
+
+def dealer_policy(s: GameState) -> Action:
+    """Deterministic view of dealer_policy_dist (mode of the distribution;
+    at the 50/50 coin flip returns SHOOT_OPP). Kept for UI/prediction; the
+    search averages over the full distribution."""
+    return dealer_policy_dist(s)[0][1]
 
 
 # ============================ Expectimax ============================
@@ -787,7 +831,8 @@ def search(s: GameState, depth: int, _tt: dict) -> float:
         else:
             v = max(_action_value(s, a, depth, _tt) for a in player_actions(s))
     else:
-        v = _action_value(s, dealer_policy(s), depth, _tt)
+        v = sum(pa * _action_value(s, a, depth, _tt)
+                for pa, a in dealer_policy_dist(s))
     _tt[k] = v
     return v
 
