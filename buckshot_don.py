@@ -611,18 +611,22 @@ def dealer_policy(s: GameState) -> Action:
 
     if d.hp < s.max_hp and has(Item.CIGARETTES):
         return Action(Act.USE, Item.CIGARETTES)
+    if s.max_hp > d.hp >= 2 and has(Item.EXPIRED_MEDICINE):
+        return Action(Act.USE, Item.EXPIRED_MEDICINE)
     if has(Item.BURNER_PHONE) and _item_usable(s, DEALER, Item.BURNER_PHONE):
         return Action(Act.USE, Item.BURNER_PHONE)
+    if has(Item.HANDCUFFS) and _item_usable(s, DEALER, Item.HANDCUFFS) and s.live > 0:
+        return Action(Act.USE, Item.HANDCUFFS)
+    if ec is None and has(Item.BEER) and s.p_live(DEALER) <= 0.5 and s.total() >= 1:
+        return Action(Act.USE, Item.BEER)
     if ec is None and has(Item.MAGNIFYING_GLASS) and s.total() > 1:
         return Action(Act.USE, Item.MAGNIFYING_GLASS)
     if has(Item.ADRENALINE):
         for tgt in _DEALER_STEAL_PRIORITY:
+            if tgt is Item.EXPIRED_MEDICINE and d.hp < 2:
+                continue        # same medicine gate for the stolen copy
             if tgt in s.actors[PLAYER].items and _item_usable(s, DEALER, tgt):
                 return Action(Act.USE, Item.ADRENALINE, tgt)
-    # handcuffs — whenever possible, as long as there are live shells (observed
-    # DoN behavior: cuff before a known live to chain turn after turn)
-    if has(Item.HANDCUFFS) and _item_usable(s, DEALER, Item.HANDCUFFS) and s.live > 0:
-        return Action(Act.USE, Item.HANDCUFFS)
     if ec is True:
         if not s.saw_active and has(Item.HANDSAW):
             return Action(Act.USE, Item.HANDSAW)
